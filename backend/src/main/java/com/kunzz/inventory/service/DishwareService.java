@@ -84,13 +84,7 @@ public class DishwareService {
     public List<DishwareStockVO> listStocks(String keyword, String category) {
         List<DishwareInfo> infos = infoRepo.findAllByOrderByIdAsc();
 
-        // 五个桶 = 启用店面按 display_order 前 5 个
-        // （对齐旧系统 restaurants = [17 文华楼, 2 中央, 3 J1, 4 J2, 5 J3]）
-        List<DishwareLocation> active = locationRepo.findAllByOrderByDisplayOrderAscIdAsc().stream()
-                .filter(l -> Boolean.TRUE.equals(l.getIsActive()))
-                .toList();
-        Integer[] bucketLoc = new Integer[5];
-        for (int i = 0; i < 5 && i < active.size(); i++) bucketLoc[i] = active.get(i).getId();
+        Integer[] bucketLoc = bucketLocations();
 
         // 数量取自 dishware_stock_by_restaurant（真实数据源）
         // —— dishware_stock 那张聚合表在旧系统里就没在维护（实测几乎全 0），不能作为数据源
@@ -127,6 +121,20 @@ public class DishwareService {
                 .toList();
     }
 
+    /**
+     * 五个桶 = 启用店面按 display_order 前 5 个（文化楼/中央/J1/J2/J3）
+     * （对齐旧系统 restaurants = [17 文华楼, 2 中央, 3 J1, 4 J2, 5 J3]）。
+     * 读（listStocks）和写（updateStock）必须用同一套映射。
+     */
+    private Integer[] bucketLocations() {
+        List<DishwareLocation> active = locationRepo.findAllByOrderByDisplayOrderAscIdAsc().stream()
+                .filter(l -> Boolean.TRUE.equals(l.getIsActive()))
+                .toList();
+        Integer[] bucketLoc = new Integer[5];
+        for (int i = 0; i < 5 && i < active.size(); i++) bucketLoc[i] = active.get(i).getId();
+        return bucketLoc;
+    }
+
     /** 取某店面在该碗碟上的数量（店面未映射到时算 0） */
     private static int bucketQty(Map<Integer, Integer> m, Integer locId) {
         return locId == null ? 0 : m.getOrDefault(locId, 0);
@@ -152,6 +160,15 @@ public class DishwareService {
         s.setJ3Quantity(req.j3Quantity());
         s.setTotalQuantity(req.wenhuaQuantity() + req.centralQuantity()
                 + req.j1Quantity() + req.j2Quantity() + req.j3Quantity());
+
+        // 列表数量读的是 dishware_stock_by_restaurant（见 listStocks），只写 dishware_stock
+        // 会导致「编辑保存后数量不变」—— 按同一套桶映射写回 by_restaurant
+        Integer[] bucketLoc = bucketLocations();
+        int[] qtys = { req.wenhuaQuantity(), req.centralQuantity(),
+                req.j1Quantity(), req.j2Quantity(), req.j3Quantity() };
+        for (int i = 0; i < 5; i++) {
+            if (bucketLoc[i] != null) dishwareStockMapper.upsertStockByRestaurant(dishwareId, bucketLoc[i], qtys[i]);
+        }
         return stockRepo.save(s);
     }
 

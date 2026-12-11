@@ -13,4 +13,11 @@
         FROM dishware_stock_by_restaurant
         GROUP BY dishware_id, restaurant_id
     </select>
+
+    <!-- 编辑碗碟保存数量：按店面写回 by_restaurant（列表读的就是这张表） -->
+    <insert id="upsertStockByRestaurant">
+        INSERT INTO dishware_stock_by_restaurant (dishware_id, restaurant_id, quantity)
+        VALUES (#{dishwareId}, #{restaurantId}, #{quantity})
+        ON DUPLICATE KEY UPDATE quantity = VALUES(quantity)
+    </insert>
 </mapper>

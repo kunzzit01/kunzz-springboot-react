@@ -4,6 +4,19 @@
 > （原 CHANGELOG_2026-08-24/25/26/27.md 已合并至此，2026-08-28 整理）
 
 ---
+## 🗓️ 2026-12-11
+
+### [2026-12-11-dishware-edit-qty] 碗碟「编辑碗碟信息」改库存数量后，表格数量不变
+
+- **现象**：编辑 AG009 把 J1 从 13 改成 12 → 保存提示成功，但表格仍显示 J1 13、总计 24。
+- **根因**：`2026-09-30-dishware-stock-by-restaurant` 把列表改为读 `dishware_stock_by_restaurant`，
+  但 `DishwareService.updateStock` 仍只写旧聚合表 `dishware_stock` → 读写两张表，改了等于没改
+  （新增碗碟填的数量也一样不显示）。
+- **修法**：`DishwareStockMapper.upsertStockByRestaurant`（`ON DUPLICATE KEY UPDATE`，依赖唯一键
+  `dishware_id + restaurant_id`）；`updateStock` 用与 `listStocks` 同一套「启用店面前 5 个」桶映射写回 by_restaurant，
+  `dishware_stock` 照旧同步写。桶映射抽成 `bucketLocations()` 读写共用。
+- **未实测**：本机无 Maven、`.m2` 依赖不全，未能编译/启动；需在 VPS `mvn package` 后验证。
+
 ## 🗓️ 2026-11-18
 
 ### [2026-11-18-add-staff-layout] 「添加新职员」页改整页滚动 + 吸顶标题栏/保存栏
