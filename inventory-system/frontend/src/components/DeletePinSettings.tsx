@@ -8,10 +8,10 @@ import { showToast } from '../utils/toast'
 const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties
 
 /**
- * 权限设定「进出货 → 🔒 删除已锁定」（2026-12-11 用户定稿：锁定开关）
- * - 平时不勾：此人输对 PIN 就能删
- * - 连续输错 3 次 → 后端自动锁定（这里显示为已勾）；取消勾选 = 解锁，立即生效，不用按保存
- * - 也可手动勾上，提前锁定某人
+ * 权限设定「进出货」下的删除锁定状态（2026-12-11 用户定稿：锁头 + 明确按钮，不用勾选框，避免「取消勾选=解锁」被误会）
+ * - 正常：绿色开锁「删除：正常」+ 灰色「锁定」按钮；此人输对 PIN 就能删
+ * - 已锁定：红色锁头「删除已锁定」+ 红色「解锁」按钮；连续输错 3 次由后端自动锁定
+ * - 两个按钮都要确认，立即生效，不用按保存
  */
 export function DeleteLockToggle({ userId }: { userId: number }) {
   const [state, setState] = useState<{ locked: boolean; failCount: number } | null>(null)
@@ -26,6 +26,10 @@ export function DeleteLockToggle({ userId }: { userId: number }) {
   if (!state) return null
 
   const toggle = async (locked: boolean) => {
+    const ask = locked
+      ? '确定锁定此员工的进出货删除？\n锁定后他点删除只会看到「已被锁定」，直到有人解锁。'
+      : '确定解锁此员工的进出货删除？\n解锁后他输对共用 PIN 就能删除。'
+    if (!window.confirm(ask)) return
     setBusy(true)
     try {
       await setDeleteLock(userId, locked)
@@ -35,13 +39,23 @@ export function DeleteLockToggle({ userId }: { userId: number }) {
     setBusy(false)
   }
 
+  const locked = state.locked
+  const btn: CSSProperties = {
+    border: 'none', borderRadius: 4, padding: '2px 10px', fontSize: '0.95em', cursor: busy ? 'default' : 'pointer',
+    color: '#fff', background: locked ? '#e03131' : '#868e96', marginLeft: 'auto',
+  }
   return (
-    <label style={{ fontSize: '0.9em', color: state.locked ? '#c92a2a' : undefined }}
-      title="连续输错 3 次 PIN 会自动勾上；取消勾选即解锁（立即生效，不用按保存）">
-      <input type="checkbox" disabled={busy} checked={state.locked}
-        onChange={(e) => toggle(e.target.checked)} /> 🔒 删除已锁定
-      {!state.locked && state.failCount > 0 && <span style={{ color: '#888' }}>（已输错 {state.failCount} 次）</span>}
-    </label>
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.9em', padding: '4px 8px', borderRadius: 6,
+      background: locked ? '#fff5f5' : '#ebfbee', border: `1px solid ${locked ? '#ffc9c9' : '#b2f2bb'}`,
+    }} title={locked ? '连续输错 3 次 PIN 已自动锁定；点「解锁」恢复' : '此人输对共用 PIN 就能删除进出货'}>
+      <i className={'fas ' + (locked ? 'fa-lock' : 'fa-lock-open')} style={{ color: locked ? '#e03131' : '#2f9e44', width: 14, textAlign: 'center' }}></i>
+      <span style={{ color: locked ? '#c92a2a' : '#2b8a3e', fontWeight: 600 }}>{locked ? '删除已锁定' : '删除：正常'}</span>
+      {!locked && state.failCount > 0 && <span style={{ color: '#888' }}>（已输错 {state.failCount} 次）</span>}
+      <button type="button" disabled={busy} onClick={() => toggle(!locked)} style={btn}>
+        {busy ? '…' : locked ? '解锁' : '锁定'}
+      </button>
+    </div>
   )
 }
 
