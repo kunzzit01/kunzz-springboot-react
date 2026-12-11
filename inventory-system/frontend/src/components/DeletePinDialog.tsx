@@ -35,7 +35,7 @@ export default function DeletePinDialog({ title, onVerified, onCancel, onRevoked
       const msg = e instanceof Error ? e.message : 'PIN 验证失败'
       setError(msg)
       setPin('')
-      if (msg.includes('已被取消') || msg.includes('没有删除权限')) {
+      if (msg.includes("已被锁定")) {
         onRevoked?.()
       } else {
         inputRef.current?.focus()
@@ -65,7 +65,7 @@ export default function DeletePinDialog({ title, onVerified, onCancel, onRevoked
           placeholder="••••"
           style={{ ...MASK, width: '100%', boxSizing: 'border-box', fontSize: 26, letterSpacing: 14, textAlign: 'center', padding: '8px 0', border: '2px solid #f99e00', borderRadius: 8 }} />
         <div style={{ minHeight: 20, fontSize: 13, color: '#c92a2a', marginTop: 8 }}>{error}</div>
-        <div style={{ fontSize: 12, color: '#888', marginBottom: 14 }}>连续输错 3 次会被取消删除权限，需找人事部重新开通。</div>
+        <div style={{ fontSize: 12, color: '#888', marginBottom: 14 }}>连续输错 3 次会锁定删除，需找人事部解锁。</div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
           <button type="button" disabled={busy} onClick={onCancel}
             style={{ padding: '8px 18px', border: 'none', borderRadius: 6, background: '#6c757d', color: '#fff', cursor: 'pointer' }}>取消</button>

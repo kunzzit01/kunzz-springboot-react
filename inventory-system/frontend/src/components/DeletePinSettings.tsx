@@ -1,14 +1,52 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties } from 'react'
-import { getDeletePinStatus, setDeletePin, type DeletePinStatus } from '../api'
+import { getDeleteLock, getDeletePinStatus, setDeleteLock, setDeletePin, type DeletePinStatus } from '../api'
 import { showToast } from '../utils/toast'
 
 /** 用 CSS 把字符显示成圆点（代替 type=password，避免浏览器密码管理器介入） */
 const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties
 
 /**
- * 进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin），放在权限设定「进出货 → 删除人」下面
+ * 权限设定「进出货 → 🔒 删除已锁定」（2026-12-11 用户定稿：锁定开关）
+ * - 平时不勾：此人输对 PIN 就能删
+ * - 连续输错 3 次 → 后端自动锁定（这里显示为已勾）；取消勾选 = 解锁，立即生效，不用按保存
+ * - 也可手动勾上，提前锁定某人
+ */
+export function DeleteLockToggle({ userId }: { userId: number }) {
+  const [state, setState] = useState<{ locked: boolean; failCount: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    getDeleteLock(userId).then((s) => { if (alive) setState(s) }).catch(() => { if (alive) setState(null) })
+    return () => { alive = false }
+  }, [userId])
+
+  if (!state) return null
+
+  const toggle = async (locked: boolean) => {
+    setBusy(true)
+    try {
+      await setDeleteLock(userId, locked)
+      setState({ locked, failCount: locked ? 3 : 0 })
+      showToast(locked ? '已锁定此人的进出货删除' : '已解锁，此人输对 PIN 即可删除', 'success')
+    } catch { /* 错误提示已由 http 拦截器弹出 */ }
+    setBusy(false)
+  }
+
+  return (
+    <label style={{ fontSize: '0.9em', color: state.locked ? '#c92a2a' : undefined }}
+      title="连续输错 3 次 PIN 会自动勾上；取消勾选即解锁（立即生效，不用按保存）">
+      <input type="checkbox" disabled={busy} checked={state.locked}
+        onChange={(e) => toggle(e.target.checked)} /> 🔒 删除已锁定
+      {!state.locked && state.failCount > 0 && <span style={{ color: '#888' }}>（已输错 {state.failCount} 次）</span>}
+    </label>
+  )
+}
+
+/**
+ * 进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin），放在权限设定「进出货」下面
  * - 未设置：「共用 PIN 未设置 · 立即设置」；设置前任何人都删不了进出货
  * - 已设置：「共用 PIN 已设置 · 修改」，鼠标悬停看上次修改人/时间
  * - 设置/修改都要输两次 4 位 PIN + 自己的登录密码；PIN 本身后端只存摘要，这里永远看不到旧 PIN
@@ -37,7 +75,7 @@ export default function DeletePinSettings() {
     setError('')
     try {
       await setDeletePin(pin1, pwd)
-      showToast(status.pinSet ? '删除 PIN 已修改，所有人的输错次数已清零' : '删除 PIN 已设置', 'success')
+      showToast(status.pinSet ? '删除 PIN 已修改，所有人的输错次数已清零、锁定已解除' : '删除 PIN 已设置', 'success')
       setBusy(false)
       close()
       load()
@@ -58,7 +96,7 @@ export default function DeletePinSettings() {
 
   return (
     <>
-      {/* 小入口：放在权限设定「进出货 → 删除人」下面（2026-12-11 用户定稿，不再占职员页顶部） */}
+      {/* 小入口：放在权限设定「进出货」下面（2026-12-11 用户定稿，不再占职员页顶部） */}
       <div style={{ fontSize: '0.85em', color: '#666', marginLeft: 22, display: 'flex', alignItems: 'center', gap: 6 }}
         title={status.pinSet && status.updatedBy ? `最后由 ${status.updatedBy}${when ? ' 于 ' + when : ''} 修改` : undefined}>
         <i className="fas fa-lock" style={{ color: '#e8590c' }}></i>
@@ -81,7 +119,7 @@ export default function DeletePinSettings() {
               {status.pinSet ? '修改删除 PIN' : '设置删除 PIN'}
             </div>
             <div style={{ fontSize: 13, color: '#555', marginBottom: 14 }}>
-              全公司共用的 4 位数字，进出货删除时输入。{status.pinSet ? '修改后旧 PIN 立即失效，所有人的输错次数清零。' : ''}
+              全公司共用的 4 位数字，进出货删除时输入。{status.pinSet ? '修改后旧 PIN 立即失效，所有人的输错次数清零、已锁定的人全部解锁。' : ''}
             </div>
             {pinInput(pin1, setPin1, '新 PIN')}
             {pinInput(pin2, setPin2, '再输一次')}

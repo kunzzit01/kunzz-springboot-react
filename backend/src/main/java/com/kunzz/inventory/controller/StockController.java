@@ -160,7 +160,7 @@ public class StockController {
 
     /**
      * 软删除（保留历史审计）。
-     * 2026-12-11 起需「删除人」权限 + PIN 验证后的令牌（请求头 X-Delete-Token）；
+     * 2026-12-11 起需 PIN 验证后的令牌（请求头 X-Delete-Token），且没被锁定；
      * 删除人改取登录态，不再信任前端传的 deletedBy（参数保留只为兼容旧前端，忽略其值）。
      */
     @DeleteMapping("/stock/inout/{id}")
@@ -176,11 +176,11 @@ public class StockController {
         return ApiResponse.ok();
     }
 
-    /** 批量恢复（撤销删除：清空 deleted_at/deleted_by，双向联动分店记录）；需「删除人」权限，不用再输 PIN */
+    /** 批量恢复（撤销删除：清空 deleted_at/deleted_by，双向联动分店记录）；没被锁定即可，不用再输 PIN */
     @PutMapping("/stock/inout/restore")
     public ApiResponse<Void> restoreInout(@RequestBody RestoreInoutRequest req, Authentication authentication) {
         if (!stockDeletePinService.canDelete(currentUser(authentication))) {
-            throw new BusinessException(403, "你没有删除权限，不能撤销删除");
+            throw new BusinessException(403, com.kunzz.inventory.service.StockDeletePinService.LOCKED_MSG);
         }
         assertSystemAllowed(authentication, req.system());
         stockService.restoreInout(req.ids(), req.system());

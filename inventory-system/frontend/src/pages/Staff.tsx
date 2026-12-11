@@ -6,7 +6,7 @@ import '../styles/staff.css'
 import '../styles/perm-tree.css'
 import ModalClose from '../components/ModalClose'
 import DateField from '../components/DateField'
-import DeletePinSettings from '../components/DeletePinSettings'
+import DeletePinSettings, { DeleteLockToggle } from '../components/DeletePinSettings'
 import { showToast } from '../utils/toast'
 
 // 权限设定 → 库存 → 视图选项下的子选项缩进框
@@ -77,7 +77,7 @@ export interface PermState {
 }
 
 // ================= 权限树组件 =================
-export function PermTree({ value, onChange, compact }: { value: PermState; onChange: (v: PermState) => void; compact?: boolean }) {
+export function PermTree({ value, onChange, compact, userId }: { value: PermState; onChange: (v: PermState) => void; compact?: boolean; userId?: number }) {
   // 对齐旧系统：权限树默认折叠（add_employee.php 实测 l2 容器 height:0）
   const [open1, setOpen1] = useState<Set<string>>(new Set())
   const [open2, setOpen2] = useState<Set<string>>(new Set())
@@ -358,7 +358,7 @@ export function PermTree({ value, onChange, compact }: { value: PermState; onCha
           </div>
           <div className="perm-level-3-section">
             <div className="perm-section-title">视图选项</div>
-            {/* 子选项挂在各自作用的视图下（2026-12-11）：出货人/删除人 → 进出货；申请/批准 → 货品种类。存储格式不变 */}
+            {/* 子选项挂在各自作用的视图下（2026-12-11）：出货人/删除锁定/共用 PIN → 进出货；申请/批准 → 货品种类。存储格式不变 */}
             {[['list', '总库存'], ['records', '进出货'], ['remark', '货品备注'], ['product', '货品种类'], ['sot', '货品异常']].map(([v, l]) => (
               <Fragment key={v}>
                 <label><input type="checkbox" className="perm-stock-view" value={v}
@@ -374,12 +374,9 @@ export function PermTree({ value, onChange, compact }: { value: PermState; onCha
                         page.stock_inventory.is_shipper = e.target.checked
                         onChange({ ...value, page })
                       }} /> 出货人</label>
-                    {/* 进出货删除：删除还需输入共用 PIN；连续输错 3 次会被自动取消，在这里重新勾回即可。
-                        故意不随「全选」勾上，必须单独勾。 */}
-                    <label style={{ fontSize: '0.9em' }} title="可删除进出货记录（删除时需输入共用 PIN；连续输错 3 次会自动取消此勾选）">
-                      <input type="checkbox" className="perm-stock-view" value="delete"
-                        checked={(value.page.stock_inventory?.views || []).includes('delete')}
-                        onChange={(e) => setPage('stock_inventory', 'views', 'delete', e.target.checked)} /> 删除人 (Deleter)</label>
+                    {/* 进出货删除（2026-12-11 用户定稿）：人人可删，输对共用 PIN 即可；连续输错 3 次自动锁定，
+                        在这里取消「删除已锁定」解锁（立即生效，不用按保存）。新增职员时没有 userId，不显示 */}
+                    {userId != null && <DeleteLockToggle userId={userId} />}
                     {/* 全公司共用的删除 PIN：设置 / 修改入口（只有能管理的人看得到） */}
                     <DeletePinSettings />
                   </div>
@@ -1075,7 +1072,7 @@ export default function Staff() {
               <ModalClose onClick={() => setShowPerm(false)} />
             </div>
             <div className="modal-body">
-              <PermTree value={permState} onChange={setPermState} />
+              <PermTree value={permState} onChange={setPermState} userId={permUser?.id} />
               <div className="modal-buttons">
                 <button type="button" className="btn-action btn-save" onClick={savePerm} disabled={permSaving}>
                   {permSaving ? <><div className="loading"></div>保存中...</> : '保存'}

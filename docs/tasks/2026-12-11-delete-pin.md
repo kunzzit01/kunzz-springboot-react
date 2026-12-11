@@ -51,3 +51,11 @@
 - 已加同一道门：须勾「删除人」+ 请求头 `X-Delete-Token`（PIN 验证令牌）。白名单追加：
   - backend/src/main/java/com/kunzz/inventory/controller/MobileStockController.java
   - inventory-system/frontend/src/api/mobile.ts（`deleteMobileRecord` 增加令牌参数，目前无调用方）
+
+## 定稿变更：锁定开关（取代「删除人」门槛）
+
+用户定稿「懂密码的人才可以正式删除」：
+- 删除按钮人人可见，输对 PIN 就能删；不再看「删除人」勾选（旧数据里的 `delete` 值已无作用）。
+- 连续输错 3 次 = 锁定（`stock_delete_pin_fails.fail_count ≥ 3`，不再改权限 JSON），无需新 SQL。
+- 权限设定「进出货」下显示「🔒 删除已锁定」：取消勾选即解锁、勾上即锁定，立即生效（`GET/PUT /api/staff/{id}/delete-lock`）。
+- 共用 PIN 的设置入口在同一处；修改 PIN 会清空所有计数（全部解锁）。

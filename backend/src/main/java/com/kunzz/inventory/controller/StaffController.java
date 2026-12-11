@@ -32,7 +32,10 @@ public class StaffController {
     @GetMapping("/auth/me/stock-perms")
     public ApiResponse<Map<String, Object>> myStockPerms(Authentication auth) {
         User u = (User) auth.getPrincipal();
-        return ApiResponse.ok(staffService.stockPerms(u.getId()));
+        Map<String, Object> perms = new HashMap<>(staffService.stockPerms(u.getId()));
+        // 进出货删除：人人可删（输对 PIN），只看是否被锁定（2026-12-11 用户定稿）
+        perms.put("canDelete", stockDeletePinService.canDelete(u));
+        return ApiResponse.ok(perms);
     }
 
     // ---------- 进出货删除 PIN（task 2026-12-11-delete-pin） ----------
@@ -47,6 +50,19 @@ public class StaffController {
     @PutMapping("/staff/delete-pin")
     public ApiResponse<Void> setDeletePin(@RequestBody Map<String, String> body, Authentication auth) {
         stockDeletePinService.setPin((User) auth.getPrincipal(), body.get("pin"), body.get("loginPassword"));
+        return ApiResponse.ok();
+    }
+
+    /** 某员工的删除锁定状态（连续输错 3 次自动锁定） */
+    @GetMapping("/staff/{id}/delete-lock")
+    public ApiResponse<Map<String, Object>> deleteLockStatus(@PathVariable Integer id, Authentication auth) {
+        return ApiResponse.ok(stockDeletePinService.lockStatus((User) auth.getPrincipal(), id));
+    }
+
+    /** 锁定 / 解锁某员工的删除：{ locked: true|false }，立即生效 */
+    @PutMapping("/staff/{id}/delete-lock")
+    public ApiResponse<Void> setDeleteLock(@PathVariable Integer id, @RequestBody Map<String, Boolean> body, Authentication auth) {
+        stockDeletePinService.setLocked((User) auth.getPrincipal(), id, Boolean.TRUE.equals(body.get("locked")));
         return ApiResponse.ok();
     }
 

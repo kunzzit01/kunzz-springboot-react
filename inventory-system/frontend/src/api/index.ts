@@ -222,6 +222,11 @@ export interface DeletePinStatus { pinSet: boolean; updatedBy?: string | null; u
 export const getDeletePinStatus = () => http.get<unknown, DeletePinStatus>('/staff/delete-pin')
 export const setDeletePin = (pin: string, loginPassword: string) =>
   http.put<unknown, void>('/staff/delete-pin', { pin, loginPassword })
+// 某员工的删除锁定（连续输错 3 次自动锁定；人事部取消勾选解锁，立即生效）
+export const getDeleteLock = (userId: number) =>
+  http.get<unknown, { locked: boolean; failCount: number }>(`/staff/${userId}/delete-lock`)
+export const setDeleteLock = (userId: number, locked: boolean) =>
+  http.put<unknown, void>(`/staff/${userId}/delete-lock`, { locked })
 export const restoreStockInout = (ids: number[], system?: string) =>
   http.put<unknown, void>('/stock/inout/restore', { ids, system })
 

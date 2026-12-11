@@ -134,7 +134,7 @@ public class MobileStockController {
 
     /**
      * 删除（mobile 硬删 + total 反冲 + mobile_ref_id 级联删桌面行）→ 全站实时推送。
-     * 2026-12-11（task 2026-12-11-delete-pin）：与电脑版同一道门——须勾「删除人」，并带 PIN 验证后的令牌
+     * 2026-12-11（task 2026-12-11-delete-pin）：与电脑版同一道门——没被锁定，并带 PIN 验证后的令牌
      * （请求头 X-Delete-Token，由 POST /api/stock/inout/delete-pin/verify 签发）。手机页面目前没有删除按钮。
      */
     @DeleteMapping("/records/{id}")
