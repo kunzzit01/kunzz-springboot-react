@@ -37,7 +37,9 @@
     </sql>
 
     <!-- 出库库存校验（对齐旧系统 stockeditapi / jXstockeditpageapi：事务内校验，可用库存口径 = 显示单价 ROUND(price,2))
-         product_name 匹配时兼容 HTML 实体（&amp;） -->
+         product_name 匹配时兼容 HTML 实体（&amp;）
+         2026-12-11：codeNumber 非空时再按编号过滤（与出货批次下拉 priceBatches 同口径），
+         防止同价不同编号互相抵（如 SABA WHOLE 的 FI 0120 / FI 0199 都有 27.50 批次） -->
     <select id="availableStockCentral" resultType="java.math.BigDecimal">
         SELECT COALESCE(SUM(CASE WHEN in_quantity > 0 THEN in_quantity ELSE 0 END), 0)
              - COALESCE(SUM(CASE WHEN out_quantity > 0 THEN out_quantity ELSE 0 END), 0) AS available_stock
@@ -45,6 +47,9 @@
         WHERE REPLACE(product_name, '&amp;amp;', '&amp;') = REPLACE(#{productName}, '&amp;amp;', '&amp;')
         <if test="price != null">
           AND ROUND(price, 2) = ROUND(#{price}, 2)
+        </if>
+        <if test="codeNumber != null and codeNumber.trim() != ''">
+          AND TRIM(code_number) = TRIM(#{codeNumber})
         </if>
           AND deleted_at IS NULL
           AND (target_system IS NULL OR target_system != 'SOT')
@@ -57,6 +62,9 @@
         WHERE REPLACE(product_name, '&amp;amp;', '&amp;') = REPLACE(#{productName}, '&amp;amp;', '&amp;')
         <if test="price != null">
           AND ROUND(price, 2) = ROUND(#{price}, 2)
+        </if>
+        <if test="codeNumber != null and codeNumber.trim() != ''">
+          AND TRIM(code_number) = TRIM(#{codeNumber})
         </if>
           AND deleted_at IS NULL
     </select>

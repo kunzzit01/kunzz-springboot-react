@@ -103,11 +103,15 @@ public interface StockInoutMapper {
 
     // ---------- 出库库存校验（事务内，对齐旧系统） ----------
 
-    /** 中央库存可用量（stockinout_data，排除 SOT） */
-    java.math.BigDecimal availableStockCentral(@Param("productName") String productName, @Param("price") java.math.BigDecimal price);
+    /** 中央库存可用量（stockinout_data，排除 SOT）；codeNumber 非空时只算该编号（与出货批次下拉一致） */
+    java.math.BigDecimal availableStockCentral(@Param("productName") String productName,
+                                               @Param("codeNumber") String codeNumber,
+                                               @Param("price") java.math.BigDecimal price);
 
-    /** 分店库存可用量（jXstockedit_data） */
-    java.math.BigDecimal availableStockBranch(@Param("table") String table, @Param("productName") String productName, @Param("price") java.math.BigDecimal price);
+    /** 分店库存可用量（jXstockedit_data）；codeNumber 非空时只算该编号 */
+    java.math.BigDecimal availableStockBranch(@Param("table") String table, @Param("productName") String productName,
+                                              @Param("codeNumber") String codeNumber,
+                                              @Param("price") java.math.BigDecimal price);
 
     /** 按产品名精确匹配查询进出货明细（进出货检查弹窗；日期范围可选） */
     List<Map<String, Object>> checkInout(@Param("table") String table,

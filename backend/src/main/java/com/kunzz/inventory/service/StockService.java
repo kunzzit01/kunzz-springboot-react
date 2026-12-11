@@ -262,23 +262,12 @@ public class StockService {
         // ====== 出库库存校验（事务内，对齐旧系统 handlePost/handleBatchSave：8/23 修复后前端不再预检查，由后端统一校验） ======
         // 2026-11-19：出货已取消「手动输入价格」，只能按库存批次价出；RM0 不再放行，
         // 否则可绕过校验把库存出成负数（RM0 批次本身存在时按 0 价正常匹配）
+        // 2026-12-11：可用量再按编号过滤（与出货批次下拉同口径），同价不同编号不再互相抵
         if (isOutgoing && req.productName() != null && !req.productName().isBlank()
                 && req.price() != null) {
-            java.math.BigDecimal checkPrice = req.price();
-            java.math.BigDecimal available;
-            String sys2 = normalizeSystem(system);
-            if (sys2 != null && List.of("j1", "j2", "j3").contains(sys2)) {
-                // 分店本店操作 → 查分店表
-                available = stockInoutMapper.availableStockBranch(sys2 + "stockedit_data", req.productName(), checkPrice);
-            } else {
-                // 中央（本店或出货到分店）→ 查中央表
-                available = stockInoutMapper.availableStockCentral(req.productName(), checkPrice);
-            }
-            java.math.BigDecimal avail = available == null ? java.math.BigDecimal.ZERO : available;
+            java.math.BigDecimal avail = availableStock(system, req.productName(), req.codeNumber(), req.price());
             if (req.outQuantity().compareTo(avail) > 0) {
-                throw new BusinessException("产品 [" + req.productName() + "] (价格 RM" + checkPrice.stripTrailingZeros().toPlainString()
-                        + ") 库存不足！可用库存: " + avail.stripTrailingZeros().toPlainString()
-                        + "，请求出库: " + req.outQuantity().stripTrailingZeros().toPlainString());
+                throw stockShortage(req.productName(), req.codeNumber(), req.price(), avail, req.outQuantity());
             }
         }
         // ====== 出库库存校验结束 ======
@@ -481,6 +470,160 @@ public class StockService {
         return List.of("j1", "j2", "j3").contains(sys) ? sys + "stockedit_data" : "stockinout_data";
     }
 
+    // ====== 库存校验共用（新增 + 编辑）======
+
+    /** 可用库存：分店本店操作查 jXstockedit_data，其余（中央本店 / 中央出货到分店）查中央表；编号为空时不按编号过滤 */
+    private java.math.BigDecimal availableStock(String system, String productName, String codeNumber,
+                                                java.math.BigDecimal price) {
+        String sys = normalizeSystem(system);
+        java.math.BigDecimal v = (sys != null && List.of("j1", "j2", "j3").contains(sys))
+                ? stockInoutMapper.availableStockBranch(sys + "stockedit_data", productName, codeNumber, price)
+                : stockInoutMapper.availableStockCentral(productName, codeNumber, price);
+        return v == null ? java.math.BigDecimal.ZERO : v;
+    }
+
+    private BusinessException stockShortage(String productName, String codeNumber, java.math.BigDecimal price,
+                                            java.math.BigDecimal avail, java.math.BigDecimal out) {
+        String code = (codeNumber == null || codeNumber.isBlank()) ? "" : "编号 " + codeNumber.trim() + "，";
+        return new BusinessException("产品 [" + productName + "] (" + code + "价格 RM" + price.stripTrailingZeros().toPlainString()
+                + ") 库存不足！可用库存: " + avail.stripTrailingZeros().toPlainString()
+                + "，请求出库: " + out.stripTrailingZeros().toPlainString());
+    }
+
+    private static java.math.BigDecimal qty(Object o) {
+        if (o == null) return java.math.BigDecimal.ZERO;
+        if (o instanceof java.math.BigDecimal b) return b.signum() > 0 ? b : java.math.BigDecimal.ZERO;
+        try {
+            java.math.BigDecimal b = new java.math.BigDecimal(String.valueOf(o).trim());
+            return b.signum() > 0 ? b : java.math.BigDecimal.ZERO;
+        } catch (Exception e) { return java.math.BigDecimal.ZERO; }
+    }
+
+    private static String normName(String s) {
+        return s == null ? "" : s.replace("&amp;", "&").trim();
+    }
+
+    private static String normCode(Object s) {
+        return s == null ? "" : String.valueOf(s).trim();
+    }
+
+    private static boolean samePrice(Object a, java.math.BigDecimal b) {
+        if (a == null || b == null) return false;
+        java.math.BigDecimal x = a instanceof java.math.BigDecimal d ? d : new java.math.BigDecimal(String.valueOf(a).trim());
+        return x.setScale(2, java.math.RoundingMode.HALF_UP).compareTo(b.setScale(2, java.math.RoundingMode.HALF_UP)) == 0;
+    }
+
+    private static java.math.BigDecimal toPrice(Object o) {
+        if (o == null) return null;
+        if (o instanceof java.math.BigDecimal d) return d;
+        try { return new java.math.BigDecimal(String.valueOf(o).trim()); } catch (Exception e) { return null; }
+    }
+
+    private static boolean isBranch(String s) {
+        return s != null && List.of("j1", "j2", "j3").contains(s.trim().toLowerCase());
+    }
+
+    private static String batchLabel(String productName, Object code, java.math.BigDecimal price) {
+        String c = normCode(code);
+        return "产品 [" + productName + "] (" + (c.isEmpty() ? "" : "编号 " + c + "，")
+                + "价格 RM" + price.stripTrailingZeros().toPlainString() + ")";
+    }
+
+    /**
+     * 删除 / 恢复 / 分店同步 共用：本次操作让批次库存变化 delta（负数 = 减少），
+     * 结果 < 0 且比原来更糟 → 拒绝。已是负数的批次允许不变或变好（方便修正）。
+     * message 收到 (原库存, 操作后库存) 生成提示文字。
+     */
+    private void requireBatchNotNegative(String system, String productName, Object code, Object price,
+                                         java.math.BigDecimal delta,
+                                         java.util.function.BiFunction<java.math.BigDecimal, java.math.BigDecimal, String> message) {
+        if (delta.signum() >= 0 || productName == null || productName.isBlank()) return;
+        java.math.BigDecimal p = toPrice(price);
+        if (p == null) return;
+        java.math.BigDecimal before = availableStock(system, productName, normCode(code), p);
+        java.math.BigDecimal after = before.add(delta);
+        if (after.signum() < 0 && after.compareTo(before) < 0) {
+            throw new BusinessException(message.apply(before, after));
+        }
+    }
+
+    private static String num(java.math.BigDecimal b) {
+        return b.stripTrailingZeros().toPlainString();
+    }
+
+    /**
+     * 编辑进出货的库存校验（2026-12-11，SABA WHOLE -20 事故：编辑出货改单价/编号/数量不做任何校验，
+     * 新增时被拦的出货，先按有货的批次存、再编辑改批次即可把库存出成负数）。
+     *
+     * 规则：编辑不能让任何一个批次（货品 + 编号 + 单价）变成负数，或让已经是负数的批次更负。
+     *  ① 新批次：去掉本记录原来的影响后，再加上新的进/出，结果不能 < 0（已是负数的批次允许不变或变好，方便修正）
+     *  ② 换了批次且原记录是进货：原批次少了这笔进货，结果同样不能 < 0
+     * 盘点（target_system = SOT）不参与中央库存口径，不校验。
+     */
+    private void checkStockOnEdit(String system, String oldProduct, Object oldCode, Object oldPrice,
+                                  java.math.BigDecimal oldIn, java.math.BigDecimal oldOut, String oldTarget,
+                                  StockInoutRequest req) {
+        if ("SOT".equalsIgnoreCase(normCode(oldTarget)) || "SOT".equalsIgnoreCase(normCode(req.targetSystem()))) return;
+        if (req.productName() == null || req.productName().isBlank() || req.price() == null) return;
+
+        java.math.BigDecimal newIn = qty(req.inQuantity());
+        java.math.BigDecimal newOut = qty(req.outQuantity());
+        String newCode = normCode(req.codeNumber());
+
+        // 新批次查询是否包含本记录：同货品 + 同单价，且（新编号为空=不按编号过滤，或编号相同）
+        boolean oldInNewGroup = normName(oldProduct).equals(normName(req.productName()))
+                && samePrice(oldPrice, req.price())
+                && (newCode.isEmpty() || newCode.equals(normCode(oldCode)));
+
+        // ① 新批次
+        java.math.BigDecimal before = availableStock(system, req.productName(), newCode, req.price());
+        java.math.BigDecimal excl = oldInNewGroup ? before.subtract(oldIn).add(oldOut) : before;
+        java.math.BigDecimal after = excl.add(newIn).subtract(newOut);
+        if (after.signum() < 0 && after.compareTo(before) < 0) {
+            throw stockShortage(req.productName(), newCode, req.price(), excl.add(newIn).max(java.math.BigDecimal.ZERO), newOut);
+        }
+
+        // ② 原批次（仅当换了批次且原记录是进货：这笔进货被挪走后原批次可能变负）
+        boolean sameGroupExactly = oldInNewGroup && newCode.equals(normCode(oldCode));
+        if (!sameGroupExactly && oldIn.signum() > 0 && oldProduct != null && oldPrice != null) {
+            java.math.BigDecimal p = oldPrice instanceof java.math.BigDecimal d ? d : new java.math.BigDecimal(String.valueOf(oldPrice).trim());
+            String oc = normCode(oldCode);
+            java.math.BigDecimal oBefore = availableStock(system, oldProduct, oc, p);
+            java.math.BigDecimal oAfter = oBefore.subtract(oldIn).add(oldOut);
+            if (oAfter.signum() < 0 && oAfter.compareTo(oBefore) < 0) {
+                String code = oc.isEmpty() ? "" : "编号 " + oc + "，";
+                throw new BusinessException("这笔进货已经被出掉了，不能改到别的批次：产品 [" + oldProduct + "] (" + code
+                        + "价格 RM" + p.stripTrailingZeros().toPlainString() + ") 改完后库存会变成 "
+                        + oAfter.stripTrailingZeros().toPlainString() + "。请先处理对应的出货记录");
+            }
+        }
+    }
+
+    /**
+     * 中央出货到分店的记录被编辑时，分店那笔进货会被删掉重建（见 updateInout 分店同步）。
+     * 分店已经用掉了这批货，再改单价 / 货品 / 编号 / 数量 / 目标分店 → 分店原批次会变负数
+     * （2026-12-11，J1 KITCHEN TOWEL 16.63 → 15.63 事故）。只校验分店原批次；新批次只会变多。
+     */
+    private void checkBranchSyncOnEdit(StockInout old, StockInoutRequest req) {
+        java.math.BigDecimal oldOut = qty(old.getOutQuantity());
+        if (oldOut.signum() <= 0 || !isBranch(old.getTargetSystem())) return;
+        String branch = old.getTargetSystem().trim().toLowerCase();
+
+        java.math.BigDecimal newOut = qty(req.outQuantity());
+        boolean sameBranchSameBatch = newOut.signum() > 0
+                && branch.equals(normCode(req.targetSystem()).toLowerCase())
+                && normName(old.getProductName()).equals(normName(req.productName()))
+                && normCode(old.getCodeNumber()).equals(normCode(req.codeNumber()))
+                && samePrice(old.getPrice(), req.price());
+        java.math.BigDecimal delta = sameBranchSameBatch ? newOut.subtract(oldOut) : oldOut.negate();
+
+        requireBatchNotNegative(branch, old.getProductName(), old.getCodeNumber(), old.getPrice(), delta,
+                (b, a) -> "分店 " + branch.toUpperCase() + " 已经用掉了这批货，不能这样改这笔出货："
+                        + batchLabel(old.getProductName(), old.getCodeNumber(), old.getPrice())
+                        + " 改完后分店库存会从 " + num(b) + " 变成 " + num(a)
+                        + "。改单价/货品请先处理分店的出货记录，或只改数量（不少于分店已用量）");
+    }
+
     /** 编辑进出货记录；operator = 当前登录用户显示名（只用于记录「编辑人」updated_by） */
     @Transactional
     public StockInout updateInout(Integer id, StockInoutRequest req, String system, String operator) {
@@ -492,6 +635,13 @@ public class StockService {
             throw new BusinessException("单价不能为空且不能小于0");
         }
         if (system != null && List.of("j1", "j2", "j3").contains(system)) {
+            // 库存校验（2026-12-11）：编辑不能把分店批次出成负数
+            Map<String, Object> before = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
+            if (before == null) throw new BusinessException(404, "记录不存在");
+            checkStockOnEdit(system, (String) before.get("product_name"), before.get("code_number"), before.get("price"),
+                    qty(before.get("in_quantity")), qty(before.get("out_quantity")),
+                    before.get("target_system") == null ? null : String.valueOf(before.get("target_system")), req);
+
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("date", req.date());
             r.put("time", req.time());
@@ -507,9 +657,8 @@ public class StockService {
             // 备注编号/勾选：客户端两个字段都未提供时保留原值，防其它客户端误清编号；
             // 前端取消勾选会显式传 productRemarkChecked=false（非 null），仍可正常清空。
             if (req.remarkNumber() == null && req.productRemarkChecked() == null) {
-                Map<String, Object> old = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
-                r.put("remarkNumber", old == null ? null : old.get("remark_number"));
-                r.put("productRemarkChecked", old == null ? 0 : old.get("product_remark_checked"));
+                r.put("remarkNumber", before.get("remark_number"));
+                r.put("productRemarkChecked", before.get("product_remark_checked"));
             } else {
                 r.put("remarkNumber", req.remarkNumber() == null ? null : req.remarkNumber().trim().toUpperCase());
                 r.put("productRemarkChecked", Boolean.TRUE.equals(req.productRemarkChecked()) ? 1 : 0);
@@ -522,6 +671,12 @@ public class StockService {
 
         StockInout s = stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));
+
+        // ====== 库存校验（2026-12-11）：编辑不能把批次出成负数（之前编辑完全不校验，SABA WHOLE -20 由此产生） ======
+        // 中央出货到分店的记录，来源仍是中央 → 按中央表校验
+        checkStockOnEdit("central", s.getProductName(), s.getCodeNumber(), s.getPrice(),
+                qty(s.getInQuantity()), qty(s.getOutQuantity()), s.getTargetSystem(), req);
+        checkBranchSyncOnEdit(s, req);
 
         // ====== 出货备注校验（对齐 createInout：有在库备注编号时必须填且必须在库） ======
         // 编辑时：保持原备注编号则跳过「在库」校验——该编号可能已被本记录自身消耗（净库存 ≤ 0），
@@ -594,6 +749,16 @@ public class StockService {
     @Transactional
     public void deleteInout(Integer id, String deletedBy, String system) {
         if (system != null && List.of("j1", "j2", "j3").contains(system)) {
+            // 库存校验（2026-12-11，J2 SOMI MISO RAMEN SOUP -2 事故：进货被出掉后再删除进货）
+            Map<String, Object> row = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
+            if (row != null && row.get("deleted_at") == null && qty(row.get("in_quantity")).signum() > 0) {
+                String name = (String) row.get("product_name");
+                requireBatchNotNegative(system, name, row.get("code_number"), row.get("price"),
+                        qty(row.get("out_quantity")).subtract(qty(row.get("in_quantity"))),
+                        (b, a) -> "这笔进货已经被出掉了，不能删除：" + batchLabel(name, row.get("code_number"), toPrice(row.get("price")))
+                                + " 删除后库存会从 " + num(b) + " 变成 " + num(a) + "。请先删除对应的出货记录");
+            }
+
             // 分店删除：若有中央关联（中央出货生成）→ 联动软删除中央记录（对齐旧系统双向删除）
             Integer mainId = stockInoutMapper.findBranchMainId(system + "stockedit_data", id);
             // 手机来源镜像行（mobile_ref_id）→ 联动硬删手机台账记录 + 反冲缓存（桌面删 → 手机记录连删）
@@ -614,6 +779,27 @@ public class StockService {
         }
         StockInout s = stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));
+
+        // ====== 库存校验（2026-12-11）：删除不能把批次变成负数 ======
+        if (s.getDeletedAt() == null && !"SOT".equalsIgnoreCase(normCode(s.getTargetSystem()))) {
+            // ① 删除中央进货：这批货已经出掉就不能删
+            if (qty(s.getInQuantity()).signum() > 0) {
+                requireBatchNotNegative("central", s.getProductName(), s.getCodeNumber(), s.getPrice(),
+                        qty(s.getOutQuantity()).subtract(qty(s.getInQuantity())),
+                        (b, a) -> "这笔进货已经被出掉了，不能删除：" + batchLabel(s.getProductName(), s.getCodeNumber(), s.getPrice())
+                                + " 删除后库存会从 " + num(b) + " 变成 " + num(a) + "。请先删除对应的出货记录");
+            }
+            // ② 删除中央出货到分店：会连带删掉分店的那笔进货，分店已经用掉就不能删
+            if (qty(s.getOutQuantity()).signum() > 0 && isBranch(s.getTargetSystem())) {
+                String b0 = s.getTargetSystem().trim().toLowerCase();
+                requireBatchNotNegative(b0, s.getProductName(), s.getCodeNumber(), s.getPrice(),
+                        qty(s.getOutQuantity()).negate(),
+                        (b, a) -> "分店 " + b0.toUpperCase() + " 已经用掉了这批货，不能删除这笔出货："
+                                + batchLabel(s.getProductName(), s.getCodeNumber(), s.getPrice())
+                                + " 分店库存会从 " + num(b) + " 变成 " + num(a) + "。请先处理分店的出货记录");
+            }
+        }
+
         // 原记录为中央出库到分店 → 同步软删除分店入库记录（对齐旧系统 recycle 双向恢复）
         if (s.getOutQuantity() != null && s.getOutQuantity().signum() > 0
                 && s.getTargetSystem() != null && List.of("j1", "j2", "j3").contains(s.getTargetSystem().toLowerCase())) {
@@ -634,16 +820,31 @@ public class StockService {
         boolean branch = system != null && List.of("j1", "j2", "j3").contains(system);
         for (Integer id : ids) {
             if (branch) {
+                // 库存校验（2026-12-11）：恢复出货不能把批次变成负数（恢复进货只会变多，不拦）
+                Map<String, Object> deletedRow = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
+                if (deletedRow != null && deletedRow.get("deleted_at") != null) {
+                    String name = (String) deletedRow.get("product_name");
+                    requireBatchNotNegative(system, name, deletedRow.get("code_number"), deletedRow.get("price"),
+                            qty(deletedRow.get("in_quantity")).subtract(qty(deletedRow.get("out_quantity"))),
+                            (b, a) -> "恢复这笔出货后库存不够：" + batchLabel(name, deletedRow.get("code_number"), toPrice(deletedRow.get("price")))
+                                    + " 库存会从 " + num(b) + " 变成 " + num(a) + "。请先补录进货");
+                }
+
                 // 分店恢复：先恢复本行，若有中央关联（中央出货生成）→ 同步恢复中央记录（对齐旧系统 restore 双向恢复）
                 Integer mainId = stockInoutMapper.findBranchMainId(system + "stockedit_data", id);
+                StockInout main = mainId == null ? null : stockInoutRepository.findById(mainId).orElse(null);
+                if (main != null && main.getDeletedAt() != null) {
+                    // 连带恢复中央那笔出货 → 中央批次会减少，也要够
+                    requireBatchNotNegative("central", main.getProductName(), main.getCodeNumber(), main.getPrice(),
+                            qty(main.getInQuantity()).subtract(qty(main.getOutQuantity())),
+                            (b, a) -> "恢复后中央库存不够：" + batchLabel(main.getProductName(), main.getCodeNumber(), main.getPrice())
+                                    + " 中央库存会从 " + num(b) + " 变成 " + num(a) + "。请先补录中央进货");
+                }
                 stockInoutMapper.restoreBranch(system + "stockedit_data", id);
-                if (mainId != null) {
-                    StockInout main = stockInoutRepository.findById(mainId).orElse(null);
-                    if (main != null && main.getDeletedAt() != null) {
-                        main.setDeletedAt(null);
-                        main.setDeletedBy(null);
-                        stockInoutRepository.save(main);
-                    }
+                if (main != null && main.getDeletedAt() != null) {
+                    main.setDeletedAt(null);
+                    main.setDeletedBy(null);
+                    stockInoutRepository.saveAndFlush(main); // 立即写库：同批恢复下一条的校验要看到这条
                 }
                 // 手机来源镜像行 → 联动重建手机台账记录（与删除级联对称）
                 Integer mobileRefId = stockInoutMapper.findMobileRefId(system + "stockedit_data", id);
@@ -655,6 +856,13 @@ public class StockService {
             }
             StockInout s = stockInoutRepository.findById(id).orElse(null);
             if (s == null) continue;
+            // 库存校验（2026-12-11）：恢复中央出货不能把中央批次变成负数
+            if (s.getDeletedAt() != null && !"SOT".equalsIgnoreCase(normCode(s.getTargetSystem()))) {
+                requireBatchNotNegative("central", s.getProductName(), s.getCodeNumber(), s.getPrice(),
+                        qty(s.getInQuantity()).subtract(qty(s.getOutQuantity())),
+                        (b, a) -> "恢复这笔出货后库存不够：" + batchLabel(s.getProductName(), s.getCodeNumber(), s.getPrice())
+                                + " 库存会从 " + num(b) + " 变成 " + num(a) + "。请先补录进货");
+            }
             // 中央记录为出库到分店 → 同步恢复分店入库 + 分店 edit 记录（对齐旧系统 restore 双向恢复）
             if (s.getOutQuantity() != null && s.getOutQuantity().signum() > 0
                     && s.getTargetSystem() != null && List.of("j1", "j2", "j3").contains(s.getTargetSystem().toLowerCase())) {
@@ -664,7 +872,7 @@ public class StockService {
             }
             s.setDeletedAt(null);
             s.setDeletedBy(null);
-            stockInoutRepository.save(s);
+            stockInoutRepository.saveAndFlush(s); // 立即写库：同批恢复下一条的校验要看到这条
         }
     }
 

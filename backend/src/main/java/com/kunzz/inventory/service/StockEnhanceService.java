@@ -28,6 +28,7 @@ public class StockEnhanceService {
     private final StockInoutMapper stockInoutMapper;
     private final StockProductMapper stockProductMapper;
     private final ProductRenameService productRenameService;
+    private final StockService stockService;
 
     // ---------- 回收站 ----------
 
@@ -41,18 +42,10 @@ public class StockEnhanceService {
 
     @Transactional
     public void restore(Integer id) {
-        StockInout s = stockInoutRepository.findById(id)
+        stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));
-        // 中央出库到分店 → 同步恢复分店入库 + 分店 edit 记录（对齐旧系统 restore 双向恢复）
-        if (s.getOutQuantity() != null && s.getOutQuantity().signum() > 0
-                && s.getTargetSystem() != null && List.of("j1", "j2", "j3").contains(s.getTargetSystem().toLowerCase())) {
-            String b = s.getTargetSystem().toLowerCase();
-            stockInoutMapper.restoreBranchInoutByMainId(b + "stockinout_data", id);
-            stockInoutMapper.restoreBranchEditByMainId(b + "stockedit_data", id, b);
-        }
-        s.setDeletedAt(null);
-        s.setDeletedBy(null);
-        stockInoutRepository.save(s);
+        // 与 StockService.restoreInout 中央路径同一套（含分店联动恢复 + 2026-12-11 库存校验），不再各写一份
+        stockService.restoreInout(List.of(id), null);
     }
 
     // ---------- 产品名称维护（从流水提取唯一值） ----------
