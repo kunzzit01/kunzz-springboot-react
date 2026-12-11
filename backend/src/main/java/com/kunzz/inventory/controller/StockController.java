@@ -27,6 +27,12 @@ public class StockController {
     private final StockSummaryService stockSummaryService;
     private final StockRemarkService stockRemarkService;
     private final StaffService staffService;
+    private final com.kunzz.inventory.service.StockDeletePinService stockDeletePinService;
+
+    private User currentUser(Authentication auth) {
+        if (auth != null && auth.getPrincipal() instanceof User u) return u;
+        throw new BusinessException(401, "未登录");
+    }
 
     // ---------- 总库存汇总（stocklistall） ----------
 
@@ -146,18 +152,37 @@ public class StockController {
         return principal instanceof User u ? u.getDisplayName() : authentication.getName();
     }
 
-    /** 软删除（保留历史审计） */
+    /** 验证进出货删除 PIN → 返回短时删除令牌（task 2026-12-11-delete-pin） */
+    @PostMapping("/stock/inout/delete-pin/verify")
+    public ApiResponse<Map<String, Object>> verifyDeletePin(@RequestBody Map<String, String> body, Authentication authentication) {
+        return ApiResponse.ok(stockDeletePinService.verify(currentUser(authentication), body == null ? null : body.get("pin")));
+    }
+
+    /**
+     * 软删除（保留历史审计）。
+     * 2026-12-11 起需「删除人」权限 + PIN 验证后的令牌（请求头 X-Delete-Token）；
+     * 删除人改取登录态，不再信任前端传的 deletedBy（参数保留只为兼容旧前端，忽略其值）。
+     */
     @DeleteMapping("/stock/inout/{id}")
     public ApiResponse<Void> deleteInout(@PathVariable Integer id, @RequestParam(required = false) String deletedBy,
-                                         @RequestParam(required = false) String system) {
-        stockService.deleteInout(id, deletedBy, system);
+                                         @RequestParam(required = false) String system,
+                                         @RequestHeader(value = "X-Delete-Token", required = false) String deleteToken,
+                                         Authentication authentication) {
+        User u = currentUser(authentication);
+        stockDeletePinService.requireGrant(u, deleteToken);
+        assertSystemAllowed(authentication, system);
+        stockService.deleteInout(id, u.getDisplayName(), system);
         realtimeService.notifyStockChanged("all");
         return ApiResponse.ok();
     }
 
-    /** 批量恢复（撤销删除：清空 deleted_at/deleted_by，双向联动分店记录） */
+    /** 批量恢复（撤销删除：清空 deleted_at/deleted_by，双向联动分店记录）；需「删除人」权限，不用再输 PIN */
     @PutMapping("/stock/inout/restore")
-    public ApiResponse<Void> restoreInout(@RequestBody RestoreInoutRequest req) {
+    public ApiResponse<Void> restoreInout(@RequestBody RestoreInoutRequest req, Authentication authentication) {
+        if (!stockDeletePinService.canDelete(currentUser(authentication))) {
+            throw new BusinessException(403, "你没有删除权限，不能撤销删除");
+        }
+        assertSystemAllowed(authentication, req.system());
         stockService.restoreInout(req.ids(), req.system());
         realtimeService.notifyStockChanged("all");
         return ApiResponse.ok();

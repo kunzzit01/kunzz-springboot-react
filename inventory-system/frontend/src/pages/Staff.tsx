@@ -6,6 +6,7 @@ import '../styles/staff.css'
 import '../styles/perm-tree.css'
 import ModalClose from '../components/ModalClose'
 import DateField from '../components/DateField'
+import DeletePinSettings from '../components/DeletePinSettings'
 import { showToast } from '../utils/toast'
 
 // ---------- 账号类型 → 职位 ----------
@@ -374,6 +375,12 @@ export function PermTree({ value, onChange, compact }: { value: PermState; onCha
               <label style={{ fontSize: '0.9em' }}><input type="checkbox" className="perm-stock-view" value="approve"
                 checked={(value.page.stock_inventory?.views || []).includes('approve')}
                 onChange={(e) => setPage('stock_inventory', 'views', 'approve', e.target.checked)} /> 批准权限 (Approver)</label>
+              {/* 进出货删除（2026-12-11）：删除还需输入共用 PIN；连续输错 3 次会被自动取消，在这里重新勾回即可。
+                  故意不随「全选」勾上，必须单独勾。 */}
+              <label style={{ fontSize: '0.9em' }} title="可删除进出货记录（删除时需输入共用 PIN；连续输错 3 次会自动取消此勾选）">
+                <input type="checkbox" className="perm-stock-view" value="delete"
+                  checked={(value.page.stock_inventory?.views || []).includes('delete')}
+                  onChange={(e) => setPage('stock_inventory', 'views', 'delete', e.target.checked)} /> 删除人 (Deleter)</label>
             </div>
           </div>
         </div>
@@ -691,6 +698,8 @@ export default function Staff() {
         <div className="header">
           <h1>职员管理系统</h1>
         </div>
+
+        <DeletePinSettings />
 
         <div className="generate-form">
           <div id="messageArea"></div>

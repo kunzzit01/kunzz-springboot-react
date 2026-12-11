@@ -14,6 +14,7 @@ import SelectField from '../components/SelectField'
 import AiAssistant from '../components/AiAssistant'
 import { showToast } from '../utils/toast'
 import SaveGuardDialog from '../components/SaveGuardDialog'
+import DeletePinDialog from '../components/DeletePinDialog'
 
 /** 进出货管理：完整对齐 stockeditall.php（unified-header-row + 日历 + 行内新增 + HIFO + 批量操作 + 导出弹窗） */
 const SYSTEMS = [
@@ -329,6 +330,9 @@ export default function StockInout() {
   // 删除撤销（对齐旧系统 undoDelete：删除后 10 秒内可撤销，Ctrl+Shift+Z）
   const [undo, setUndo] = useState<{ ids: number[]; count: number } | null>(null)
   const undoTimer = useRef<number | null>(null)
+  // 删除需「删除人」权限 + 共用 PIN（task 2026-12-11-delete-pin）：没勾删除人看不到删除按钮
+  const [canDelete, setCanDelete] = useState(false)
+  const [pinAsk, setPinAsk] = useState<{ title: string; run: (token: string) => Promise<void> } | null>(null)
   const [showTop, setShowTop] = useState(false)
   // 搜索框默认收起（2026-10-29 用户定稿：刷新后保持收起，需要时自己点开）
   const [searchExpanded, setSearchExpanded] = useState(false)
@@ -419,6 +423,8 @@ export default function StockInout() {
     getMe().then((u) => setCurrentUser(u?.username || '')).catch(() => {})
     // 页面权限（对齐旧 check_permissions.php：无记录 = 默认全部可用；记录全空 = 明确关闭）
     getStockPerms().then((p: any) => {
+      // 删除权限不走「无记录 = 全部可用」：必须在权限设定里明确勾「删除人」
+      setCanDelete(!!(p && p.configured && p.canDelete))
       const configured = p == null ? false : (p.configured ?? ((p.systems || []).length > 0 || (p.views || []).length > 0))
       if (!configured) return
       const allowed = (p.systems || []).map((s: string) => s.toLowerCase())
@@ -476,6 +482,7 @@ export default function StockInout() {
       const inBlocked = !!active?.closest('.modal-overlay, .calendar-popup, .sio-undo-bar')
       const inTable = !!active?.closest('.stock-table tbody')
       if (!(e.ctrlKey || e.metaKey)) return
+      if (pinAsk) return // PIN 弹窗打开时不响应快捷键
       // A. 撤销删除 (Ctrl+Shift+Z)
       if (e.shiftKey && (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z')) {
         e.preventDefault(); e.stopPropagation()
@@ -484,6 +491,7 @@ export default function StockInout() {
       // A2. 批量删除 (Ctrl+D)：未开启→进入批量模式；已开启→确认删除
       if (!e.shiftKey && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
         e.preventDefault()
+        if (!canDelete) return
         if (batchMode) confirmBatchDelete(); else toggleBatch()
         return
       }
@@ -1581,13 +1589,19 @@ export default function StockInout() {
     if (unsavedRef.current === 0 && blocker.state === 'blocked') blocker.proceed()
     else if (blocker.state === 'blocked') blocker.reset()
   }
-  const remove = async (r: StockInout) => {
-    if (!window.confirm(`确定删除记录：${r.productName}（${r.date}）？`)) return
-    try {
-      await deleteStockInout(Number(r.id), currentUser || 'demo', system === 'central' ? undefined : system)
-      load(page); showMsg('已删除')
-      showUndoBar([Number(r.id)])
-    } catch { showMsg('删除失败', 'error') }
+  // 删除前输 PIN（代替原来的 window.confirm）；验证通过后才真正调删除接口
+  const remove = (r: StockInout) => {
+    if (!canDelete) return
+    setPinAsk({
+      title: `删除记录：${r.productName}（${r.date}）`,
+      run: async (token) => {
+        try {
+          await deleteStockInout(Number(r.id), token, system === 'central' ? undefined : system)
+          load(page); showMsg('已删除')
+          showUndoBar([Number(r.id)])
+        } catch { showMsg('删除失败', 'error') }
+      },
+    })
   }
 
   // ---- 删除撤销（对齐旧系统 undoDelete / showUndoBar：删除后 10 秒内可撤销） ----
@@ -1637,16 +1651,28 @@ export default function StockInout() {
     } catch (e: any) { showMsg(e?.response?.data?.message || e?.message || '查询失败', 'error') }
     setCheckLoading(false)
   }
-  const confirmBatchDelete = async () => {
-    if (selected.size === 0) return
-    if (!window.confirm(`确定删除选中的 ${selected.size} 条记录？`)) return
-    try {
-      const ids = [...selected]
-      for (const id of ids) await deleteStockInout(id, currentUser || 'demo', system === 'central' ? undefined : system)
-      setBatchMode(false); setSelected(new Set()); load(page)
-      showMsg(`已删除 ${ids.length} 条记录`)
-      showUndoBar(ids)
-    } catch { showMsg('批量删除失败', 'error') }
+  // 批量删除只输一次 PIN：令牌 3 分钟内对本人有效，循环里复用
+  const confirmBatchDelete = () => {
+    if (selected.size === 0 || !canDelete) return
+    const ids = [...selected]
+    setPinAsk({
+      title: `删除选中的 ${ids.length} 条记录`,
+      run: async (token) => {
+        const done: number[] = []
+        try {
+          for (const id of ids) {
+            await deleteStockInout(id, token, system === 'central' ? undefined : system)
+            done.push(id)
+          }
+          setBatchMode(false); setSelected(new Set())
+          showMsg(`已删除 ${ids.length} 条记录`)
+        } catch {
+          showMsg(done.length ? `删除到第 ${done.length + 1} 条时失败，已删除 ${done.length} 条` : '批量删除失败', 'error')
+        }
+        load(page)
+        showUndoBar(done)
+      },
+    })
   }
 
   // ---- 导出（对齐 export-modal） ----
@@ -1823,9 +1849,11 @@ export default function StockInout() {
                   {saving ? <><i className="fas fa-spinner fa-spin"></i> 保存中...</> : <><i className="fas fa-save" /> 批量保存 ({newRows.length})</>}
                 </button>
               )}
-              <button className={'btn ' + (batchMode ? 'btn-secondary' : 'btn-danger')} onClick={toggleBatch}>
-                <i className="fas fa-trash-alt" /> {batchMode ? '取消批量' : '批量删除'}
-              </button>
+              {canDelete && (
+                <button className={'btn ' + (batchMode ? 'btn-secondary' : 'btn-danger')} onClick={toggleBatch}>
+                  <i className="fas fa-trash-alt" /> {batchMode ? '取消批量' : '批量删除'}
+                </button>
+              )}
               {batchMode && (
                 <button className="btn btn-success" disabled={selected.size === 0} onClick={confirmBatchDelete}><i className="fas fa-check" /> 确认删除 ({selected.size})</button>
               )}
@@ -2017,7 +2045,7 @@ export default function StockInout() {
                         ) : (
                           <>
                             <button className="action-btn edit-btn" onClick={() => startEdit(r)} title="编辑"><i className="fas fa-edit" /></button>
-                            <button className="action-btn delete-btn" onClick={() => remove(r)} title="删除"><i className="fas fa-trash" /></button>
+                            {canDelete && <button className="action-btn delete-btn" onClick={() => remove(r)} title="删除（需输入 PIN）"><i className="fas fa-trash" /></button>}
                           </>
                         )}
                       </td>
@@ -2414,6 +2442,16 @@ export default function StockInout() {
 
       {/* 本地 AI 助手聊天球（查询问答 + 进出货草稿确认） */}
       <AiAssistant system={system} onSaved={() => { load(page) }} />
+
+      {/* 删除前输入共用 PIN（task 2026-12-11-delete-pin） */}
+      {pinAsk && (
+        <DeletePinDialog
+          title={pinAsk.title}
+          onCancel={() => setPinAsk(null)}
+          onVerified={(token) => { const job = pinAsk; setPinAsk(null); job.run(token) }}
+          onRevoked={() => { setPinAsk(null); setCanDelete(false); setBatchMode(false); setSelected(new Set()) }}
+        />
+      )}
 
       {/* 有未保存的新增行/编辑中行时，离开本页先确认 */}
       <SaveGuardDialog

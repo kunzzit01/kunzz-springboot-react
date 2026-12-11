@@ -353,6 +353,7 @@ public class StaffService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("canApply", false);
         out.put("canApprove", false);
+        out.put("canDelete", false);
         out.put("systems", List.of());
         out.put("views", List.of());
         // 是否配置过 stock_inventory 权限（记录存在 = 管理员显式勾选过；
@@ -374,6 +375,8 @@ public class StaffService {
                 out.put("systems", systems);
                 out.put("canApply", views.contains("apply"));
                 out.put("canApprove", views.contains("approve"));
+                // 进出货「删除人」（2026-12-11，task 2026-12-11-delete-pin）：删除还要输共用 PIN
+                out.put("canDelete", views.contains("delete"));
             } catch (Exception e) {
                 // JSON 解析失败则视为无权限
             }

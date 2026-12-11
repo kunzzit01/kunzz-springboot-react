@@ -30,7 +30,7 @@ export const resetPassword = (data: { email: string; code: string; newPassword: 
   http.post<unknown, void>('/auth/reset-password', data)
 export const getMe = () => http.get<unknown, UserInfo>('/auth/me')
 export const getStockPerms = () =>
-  http.get<unknown, { canApply: boolean; canApprove: boolean; systems: string[]; views: string[] }>('/auth/me/stock-perms')
+  http.get<unknown, { canApply: boolean; canApprove: boolean; canDelete?: boolean; configured?: boolean; systems: string[]; views: string[] }>('/auth/me/stock-perms')
 
 // ---------- 仪表盘 ----------
 export const getDashboardSummary = () =>
@@ -212,8 +212,16 @@ export const createStockInout = (data: Partial<StockInout>, system?: string) =>
   http.post<unknown, StockInout>('/stock/inout', data, { params: { system } })
 export const updateStockInout = (id: number, data: Partial<StockInout>, system?: string) =>
   http.put<unknown, StockInout>('/stock/inout/' + id, data, { params: { system } })
-export const deleteStockInout = (id: number, deletedBy?: string, system?: string) =>
-  http.delete<unknown, void>('/stock/inout/' + id, { params: { deletedBy, system } })
+// 删除需先 verifyDeletePin 拿到令牌（3 分钟内有效，批量删除复用同一个）；删除人由后端取登录态
+export const deleteStockInout = (id: number, deleteToken: string, system?: string) =>
+  http.delete<unknown, void>('/stock/inout/' + id, { params: { system }, headers: { 'X-Delete-Token': deleteToken } })
+export const verifyDeletePin = (pin: string) =>
+  http.post<unknown, { token: string; expiresInSec: number }>('/stock/inout/delete-pin/verify', { pin })
+// 人事管理页：共用删除 PIN 的状态 / 设置（task 2026-12-11-delete-pin）
+export interface DeletePinStatus { pinSet: boolean; updatedBy?: string | null; updatedAtMs?: number | null; canManage: boolean }
+export const getDeletePinStatus = () => http.get<unknown, DeletePinStatus>('/staff/delete-pin')
+export const setDeletePin = (pin: string, loginPassword: string) =>
+  http.put<unknown, void>('/staff/delete-pin', { pin, loginPassword })
 export const restoreStockInout = (ids: number[], system?: string) =>
   http.put<unknown, void>('/stock/inout/restore', { ids, system })
 

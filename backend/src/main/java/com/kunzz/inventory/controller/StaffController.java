@@ -19,6 +19,7 @@ import java.util.Map;
 public class StaffController {
 
     private final StaffService staffService;
+    private final com.kunzz.inventory.service.StockDeletePinService stockDeletePinService;
 
     /** 当前用户权限（驱动侧边栏） */
     @GetMapping("/auth/me/permissions")
@@ -32,6 +33,21 @@ public class StaffController {
     public ApiResponse<Map<String, Object>> myStockPerms(Authentication auth) {
         User u = (User) auth.getPrincipal();
         return ApiResponse.ok(staffService.stockPerms(u.getId()));
+    }
+
+    // ---------- 进出货删除 PIN（task 2026-12-11-delete-pin） ----------
+
+    /** PIN 是否已设置、上次谁改的、当前用户能否管理（不返回 PIN 本身） */
+    @GetMapping("/staff/delete-pin")
+    public ApiResponse<Map<String, Object>> deletePinStatus(Authentication auth) {
+        return ApiResponse.ok(stockDeletePinService.status((User) auth.getPrincipal()));
+    }
+
+    /** 设置 / 修改 PIN：{ pin: "1234", loginPassword: "..." }；/api/staff/ 写操作另受 hr 页面权限拦截 */
+    @PutMapping("/staff/delete-pin")
+    public ApiResponse<Void> setDeletePin(@RequestBody Map<String, String> body, Authentication auth) {
+        stockDeletePinService.setPin((User) auth.getPrincipal(), body.get("pin"), body.get("loginPassword"));
+        return ApiResponse.ok();
     }
 
     // ---------- 职员 ----------
