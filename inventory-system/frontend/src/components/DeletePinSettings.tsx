@@ -7,13 +7,29 @@ import { showToast } from '../utils/toast'
 /** 用 CSS 把字符显示成圆点（代替 type=password，避免浏览器密码管理器介入） */
 const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties
 
+// ---------- 「删除保护」卡片的统一样式（跟权限树的勾选行同字号，橙色为主色） ----------
+const ORANGE = '#f76707'
+const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', minHeight: 32 }
+const labelStyle: CSSProperties = { color: '#495057', fontWeight: 500, whiteSpace: 'nowrap' }
+const iconStyle: CSSProperties = { width: 16, textAlign: 'center', color: '#adb5bd' }
+const pill = (bg: string, fg: string): CSSProperties => ({
+  display: 'inline-flex', alignItems: 'center', gap: 5, padding: '1px 9px', borderRadius: 999,
+  background: bg, color: fg, fontSize: '0.88em', fontWeight: 500, whiteSpace: 'nowrap',
+})
+const dot = (c: string): CSSProperties => ({ width: 6, height: 6, borderRadius: '50%', background: c })
+const ghostBtn: CSSProperties = {
+  marginLeft: 'auto', padding: '2px 12px', borderRadius: 6, border: '1px solid #dee2e6', background: '#fff',
+  color: '#495057', fontSize: '0.88em', cursor: 'pointer', whiteSpace: 'nowrap',
+}
+const solidBtn: CSSProperties = { ...ghostBtn, border: `1px solid ${ORANGE}`, background: ORANGE, color: '#fff' }
+
 /**
- * 权限设定「进出货」下的删除锁定状态（2026-12-11 用户定稿：锁头 + 明确按钮，不用勾选框，避免「取消勾选=解锁」被误会）
- * - 正常：绿色开锁「删除：正常」+ 灰色「锁定」按钮；此人输对 PIN 就能删
- * - 已锁定：红色锁头「删除已锁定」+ 红色「解锁」按钮；连续输错 3 次由后端自动锁定
- * - 两个按钮都要确认，立即生效，不用按保存
+ * 删除保护卡片 · 第一行：此员工的删除锁定状态（2026-12-11 用户定稿：状态 + 明确按钮，不用勾选框，避免「取消勾选=解锁」被误会）
+ * - 正常：绿色「正常」+ 白底「锁定」按钮；此人输对 PIN 就能删
+ * - 已锁定：红色「已锁定」+ 橙色「解锁」按钮；连续输错 3 次由后端自动锁定
+ * - 按钮都要确认，立即生效，不用按保存
  */
-export function DeleteLockToggle({ userId }: { userId: number }) {
+function LockRow({ userId }: { userId: number }) {
   const [state, setState] = useState<{ locked: boolean; failCount: number } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -40,19 +56,16 @@ export function DeleteLockToggle({ userId }: { userId: number }) {
   }
 
   const locked = state.locked
-  const btn: CSSProperties = {
-    border: 'none', borderRadius: 4, padding: '2px 10px', fontSize: '0.95em', cursor: busy ? 'default' : 'pointer',
-    color: '#fff', background: locked ? '#e03131' : '#868e96', marginLeft: 'auto',
-  }
   return (
-    <div style={{
-      display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.9em', padding: '4px 8px', borderRadius: 6,
-      background: locked ? '#fff5f5' : '#ebfbee', border: `1px solid ${locked ? '#ffc9c9' : '#b2f2bb'}`,
-    }} title={locked ? '连续输错 3 次 PIN 已自动锁定；点「解锁」恢复' : '此人输对共用 PIN 就能删除进出货'}>
-      <i className={'fas ' + (locked ? 'fa-lock' : 'fa-lock-open')} style={{ color: locked ? '#e03131' : '#2f9e44', width: 14, textAlign: 'center' }}></i>
-      <span style={{ color: locked ? '#c92a2a' : '#2b8a3e', fontWeight: 600 }}>{locked ? '删除已锁定' : '删除：正常'}</span>
-      {!locked && state.failCount > 0 && <span style={{ color: '#888' }}>（已输错 {state.failCount} 次）</span>}
-      <button type="button" disabled={busy} onClick={() => toggle(!locked)} style={btn}>
+    <div style={{ ...rowStyle, background: locked ? '#fff5f5' : undefined }}
+      title={locked ? '连续输错 3 次 PIN 已自动锁定；点「解锁」恢复' : '此人输对共用 PIN 就能删除进出货'}>
+      <i className={'fas ' + (locked ? 'fa-lock' : 'fa-lock-open')} style={{ ...iconStyle, color: locked ? '#e03131' : '#adb5bd' }}></i>
+      <span style={labelStyle}>删除</span>
+      {locked
+        ? <span style={pill('#ffe3e3', '#c92a2a')}><span style={dot('#e03131')} />已锁定</span>
+        : <span style={pill('#e6fcf5', '#087f5b')}><span style={dot('#12b886')} />正常</span>}
+      {!locked && state.failCount > 0 && <span style={{ color: '#868e96', fontSize: '0.85em' }}>已输错 {state.failCount} 次</span>}
+      <button type="button" disabled={busy} onClick={() => toggle(!locked)} style={locked ? solidBtn : ghostBtn}>
         {busy ? '…' : locked ? '解锁' : '锁定'}
       </button>
     </div>
@@ -60,12 +73,12 @@ export function DeleteLockToggle({ userId }: { userId: number }) {
 }
 
 /**
- * 进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin），放在权限设定「进出货」下面
- * - 未设置：「共用 PIN 未设置 · 立即设置」；设置前任何人都删不了进出货
- * - 已设置：「共用 PIN 已设置 · 修改」，鼠标悬停看上次修改人/时间
+ * 权限设定「进出货」下的「删除保护」卡片（task 2026-12-11-delete-pin）：只有能管理的人看得到
+ * - 第一行（有 userId 时）：此员工的删除锁定状态 + 锁定/解锁
+ * - 第二行：全公司共用 PIN —— 未设置「立即设置」（设置前任何人都删不了）/ 已设置「修改」，悬停看上次修改人/时间
  * - 设置/修改都要输两次 4 位 PIN + 自己的登录密码；PIN 本身后端只存摘要，这里永远看不到旧 PIN
  */
-export default function DeletePinSettings() {
+export default function DeletePinSettings({ userId }: { userId?: number }) {
   const [status, setStatus] = useState<DeletePinStatus | null>(null)
   const [open, setOpen] = useState(false)
   const [pin1, setPin1] = useState('')
@@ -110,15 +123,20 @@ export default function DeletePinSettings() {
 
   return (
     <>
-      {/* 小入口：放在权限设定「进出货」下面（2026-12-11 用户定稿，不再占职员页顶部） */}
-      <div style={{ fontSize: '0.85em', color: '#666', marginLeft: 22, display: 'flex', alignItems: 'center', gap: 6 }}
-        title={status.pinSet && status.updatedBy ? `最后由 ${status.updatedBy}${when ? ' 于 ' + when : ''} 修改` : undefined}>
-        <i className="fas fa-lock" style={{ color: '#e8590c' }}></i>
-        {status.pinSet ? '共用 PIN 已设置' : <b style={{ color: '#d9480f' }}>共用 PIN 未设置</b>}
-        <button type="button" onClick={() => setOpen(true)}
-          style={{ border: 'none', background: 'none', padding: 0, color: '#e8590c', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}>
-          {status.pinSet ? '修改' : '立即设置'}
-        </button>
+      {/* 删除保护卡片：放在权限设定「进出货」下面（2026-12-11 用户定稿，不再占职员页顶部） */}
+      <div style={{ marginTop: 2, border: '1px solid #e9ecef', borderRadius: 8, background: '#fff', overflow: 'hidden', fontSize: '0.88em' }}>
+        {userId != null && <LockRow userId={userId} />}
+        <div style={{ ...rowStyle, borderTop: userId != null ? '1px solid #f1f3f5' : undefined }}
+          title={status.pinSet && status.updatedBy ? `最后由 ${status.updatedBy}${when ? ' 于 ' + when : ''} 修改` : undefined}>
+          <i className="fas fa-key" style={iconStyle}></i>
+          <span style={labelStyle}>共用 PIN</span>
+          {status.pinSet
+            ? <span style={{ color: '#868e96', letterSpacing: 2 }}>••••</span>
+            : <span style={pill('#fff4e6', '#d9480f')}><span style={dot(ORANGE)} />未设置</span>}
+          <button type="button" onClick={() => setOpen(true)} style={status.pinSet ? ghostBtn : solidBtn}>
+            {status.pinSet ? '修改' : '立即设置'}
+          </button>
+        </div>
       </div>
 
       {open && createPortal(

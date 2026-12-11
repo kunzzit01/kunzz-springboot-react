@@ -6,7 +6,7 @@ import '../styles/staff.css'
 import '../styles/perm-tree.css'
 import ModalClose from '../components/ModalClose'
 import DateField from '../components/DateField'
-import DeletePinSettings, { DeleteLockToggle } from '../components/DeletePinSettings'
+import DeletePinSettings from '../components/DeletePinSettings'
 import { showToast } from '../utils/toast'
 
 // 权限设定 → 库存 → 视图选项下的子选项缩进框
@@ -374,11 +374,9 @@ export function PermTree({ value, onChange, compact, userId }: { value: PermStat
                         page.stock_inventory.is_shipper = e.target.checked
                         onChange({ ...value, page })
                       }} /> 出货人</label>
-                    {/* 进出货删除（2026-12-11 用户定稿）：人人可删，输对共用 PIN 即可；连续输错 3 次自动锁定，
-                        在这里取消「删除已锁定」解锁（立即生效，不用按保存）。新增职员时没有 userId，不显示 */}
-                    {userId != null && <DeleteLockToggle userId={userId} />}
-                    {/* 全公司共用的删除 PIN：设置 / 修改入口（只有能管理的人看得到） */}
-                    <DeletePinSettings />
+                    {/* 删除保护卡片（2026-12-11 用户定稿）：人人可删，输对共用 PIN 即可；连续输错 3 次自动锁定，
+                        这里显示锁定状态（锁定/解锁立即生效）+ 共用 PIN 设置。新增职员时没有 userId，只显示 PIN 行 */}
+                    <DeletePinSettings userId={userId} />
                   </div>
                 )}
                 {v === 'product' && (
