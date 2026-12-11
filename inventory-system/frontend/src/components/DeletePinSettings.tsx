@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { CSSProperties } from 'react'
 import { getDeletePinStatus, setDeletePin, type DeletePinStatus } from '../api'
 import { showToast } from '../utils/toast'
+
+/** 用 CSS 把字符显示成圆点（代替 type=password，避免浏览器密码管理器介入） */
+const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties
 
 /**
  * 人事管理页：进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin）
@@ -43,9 +48,10 @@ export default function DeletePinSettings() {
   }
 
   const pinInput = (v: string, set: (s: string) => void, placeholder: string) => (
-    <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={4} value={v} placeholder={placeholder}
+    // 故意不用 type=password（见 DeletePinDialog）：Chrome 会把登录用户名自动填进职员搜索框
+    <input type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" data-1p-ignore maxLength={4} value={v} placeholder={placeholder}
       onChange={(e) => { set(e.target.value.replace(/\D/g, '').slice(0, 4)); setError('') }}
-      style={{ width: '100%', boxSizing: 'border-box', fontSize: 20, letterSpacing: 10, textAlign: 'center', padding: '6px 0', border: '2px solid #f99e00', borderRadius: 8, marginBottom: 10 }} />
+      style={{ ...MASK, width: '100%', boxSizing: 'border-box', fontSize: 20, letterSpacing: 10, textAlign: 'center', padding: '6px 0', border: '2px solid #f99e00', borderRadius: 8, marginBottom: 10 }} />
   )
 
   const when = status.updatedAtMs ? new Date(Number(status.updatedAtMs)).toLocaleString() : ''
@@ -68,8 +74,8 @@ export default function DeletePinSettings() {
         </button>
       </div>
 
-      {open && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      {open && createPortal(
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 15000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
           onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}>
           <div style={{ background: '#fff', borderRadius: 12, padding: '22px 26px', width: 360, boxShadow: '0 10px 30px rgba(0,0,0,0.25)' }}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } if (e.key === 'Escape') close() }}>
@@ -81,9 +87,9 @@ export default function DeletePinSettings() {
             </div>
             {pinInput(pin1, setPin1, '新 PIN')}
             {pinInput(pin2, setPin2, '再输一次')}
-            <input type="password" autoComplete="current-password" value={pwd} placeholder="你的登录密码（确认身份）"
+            <input type="text" autoComplete="off" data-lpignore="true" data-1p-ignore value={pwd} placeholder="你的登录密码（确认身份）"
               onChange={(e) => { setPwd(e.target.value); setError('') }}
-              style={{ width: '100%', boxSizing: 'border-box', fontSize: 14, padding: '9px 10px', border: '1px solid #ced4da', borderRadius: 8 }} />
+              style={{ ...MASK, width: '100%', boxSizing: 'border-box', fontSize: 14, padding: '9px 10px', border: '1px solid #ced4da', borderRadius: 8 }} />
             <div style={{ minHeight: 20, fontSize: 13, color: '#c92a2a', margin: '8px 0' }}>{error}</div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button type="button" disabled={busy} onClick={close}
@@ -94,7 +100,8 @@ export default function DeletePinSettings() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )
