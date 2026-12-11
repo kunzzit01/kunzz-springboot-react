@@ -380,6 +380,8 @@ export function PermTree({ value, onChange, compact }: { value: PermState; onCha
                       <input type="checkbox" className="perm-stock-view" value="delete"
                         checked={(value.page.stock_inventory?.views || []).includes('delete')}
                         onChange={(e) => setPage('stock_inventory', 'views', 'delete', e.target.checked)} /> 删除人 (Deleter)</label>
+                    {/* 全公司共用的删除 PIN：设置 / 修改入口（只有能管理的人看得到） */}
+                    <DeletePinSettings />
                   </div>
                 )}
                 {v === 'product' && (
@@ -710,8 +712,6 @@ export default function Staff() {
         <div className="header">
           <h1>职员管理系统</h1>
         </div>
-
-        <DeletePinSettings />
 
         <div className="generate-form">
           <div id="messageArea"></div>

@@ -8,9 +8,9 @@ import { showToast } from '../utils/toast'
 const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties
 
 /**
- * 人事管理页：进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin）
- * - 未设置：显示黄色提示条 +「立即设置」；设置前任何人都删不了进出货
- * - 已设置：显示「修改删除 PIN」+ 上次修改人/时间
+ * 进出货删除共用 PIN 的设置 / 修改入口（task 2026-12-11-delete-pin），放在权限设定「进出货 → 删除人」下面
+ * - 未设置：「共用 PIN 未设置 · 立即设置」；设置前任何人都删不了进出货
+ * - 已设置：「共用 PIN 已设置 · 修改」，鼠标悬停看上次修改人/时间
  * - 设置/修改都要输两次 4 位 PIN + 自己的登录密码；PIN 本身后端只存摘要，这里永远看不到旧 PIN
  */
 export default function DeletePinSettings() {
@@ -58,25 +58,23 @@ export default function DeletePinSettings() {
 
   return (
     <>
-      <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, margin: '0 0 12px',
-        padding: '10px 14px', borderRadius: 8, fontSize: 14,
-        background: status.pinSet ? '#f8f9fa' : '#fff4e6', border: `1px solid ${status.pinSet ? '#dee2e6' : '#ffa94d'}`
-      }}>
-        <span>
-          <i className="fas fa-lock" style={{ marginRight: 8, color: '#e8590c' }}></i>
-          {status.pinSet
-            ? <>进出货删除 PIN 已设置{status.updatedBy ? `（最后由 ${status.updatedBy}${when ? ' 于 ' + when : ''} 修改）` : ''}</>
-            : <b style={{ color: '#d9480f' }}>⚠ 进出货删除 PIN 尚未设置：设置前任何人都不能删除进出货记录</b>}
-        </span>
-        <button type="button" className="btn-generate" onClick={() => setOpen(true)} style={{ whiteSpace: 'nowrap' }}>
-          {status.pinSet ? '修改删除 PIN' : '立即设置'}
+      {/* 小入口：放在权限设定「进出货 → 删除人」下面（2026-12-11 用户定稿，不再占职员页顶部） */}
+      <div style={{ fontSize: '0.85em', color: '#666', marginLeft: 22, display: 'flex', alignItems: 'center', gap: 6 }}
+        title={status.pinSet && status.updatedBy ? `最后由 ${status.updatedBy}${when ? ' 于 ' + when : ''} 修改` : undefined}>
+        <i className="fas fa-lock" style={{ color: '#e8590c' }}></i>
+        {status.pinSet ? '共用 PIN 已设置' : <b style={{ color: '#d9480f' }}>共用 PIN 未设置</b>}
+        <button type="button" onClick={() => setOpen(true)}
+          style={{ border: 'none', background: 'none', padding: 0, color: '#e8590c', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}>
+          {status.pinSet ? '修改' : '立即设置'}
         </button>
       </div>
 
       {open && createPortal(
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 15000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}>
+          // portal 里的 React 事件仍会冒泡到权限设定弹窗，这里截住
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close() }}>
           <div style={{ background: '#fff', borderRadius: 12, padding: '22px 26px', width: 360, boxShadow: '0 10px 30px rgba(0,0,0,0.25)' }}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } if (e.key === 'Escape') close() }}>
             <div style={{ fontSize: 17, fontWeight: 700, color: '#d9480f', marginBottom: 6 }}>
