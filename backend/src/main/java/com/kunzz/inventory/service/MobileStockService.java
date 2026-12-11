@@ -189,6 +189,7 @@ public class MobileStockService {
             syncToDesktop(sys, pname, blankToNull(row.codeNumber()), blankToNull(row.specification()),
                     blankToNull(row.type()), BigDecimal.ZERO, out, row.price(), date, time, refId,
                     remarkNumber, remarkChecked);
+            guardBatches(sys, List.of(), refId);
             applyTotal(sys, pname, blankToNull(row.codeNumber()), blankToNull(row.specification()),
                     BigDecimal.ZERO, out);
             created.add(record(sys, refId));
@@ -247,6 +248,7 @@ public class MobileStockService {
 
         syncToDesktop(sys, name, code, spec, blankToNull(req.type()), in, out, req.price(), date, time, refId,
                 remarkNumber, remarkChecked);
+        guardBatches(sys, List.of(), refId);
         applyTotal(sys, name, code, spec, in, out);
         return record(sys, refId);
     }
@@ -273,9 +275,8 @@ public class MobileStockService {
         BigDecimal newOut = req.outQuantity() != null ? req.outQuantity() : bd(old.get("out_quantity"));
         String newReceiver = req.receiver() != null ? blankToNull(req.receiver()) : str(old.get("receiver"));
         if (newIn.signum() <= 0 && newOut.signum() <= 0) throw new BusinessException("进货/出货数量至少填写一项");
-        if (newOut.signum() > 0 && req.price() != null) {
-            checkTierStock(sys, newName, newCode, req.price(), newOut);
-        }
+        // 库存校验（2026-12-11）：不再在这里预检该层可用量——那时旧镜像行还在，可用量少算了本记录自己的出货，
+        // 会把合法的改单误拦。改为写完后由 guardBatches 对比前后（见下方），不够就整笔回滚。
         // 备注编号：请求没传就沿用原值；出货时货品有编号在库则必须带编号（task 2026-11-03-mobile-remark-sync）
         String newRemarkNumber = req.remarkNumber() != null
                 ? normalizeRemark(req.remarkNumber()) : normalizeRemark(str(old.get("remark_number")));
@@ -323,9 +324,11 @@ public class MobileStockService {
         }
 
         // 桌面镜像：删旧拆行 → 按新数据重新同步（对齐旧 PUT）
+        List<Map<String, Object>> oldRows = mobileStockMapper.desktopRowsByRef(editTable(sys), id, sys);
         mobileStockMapper.deleteDesktopByRef(editTable(sys), id, sys);
         syncToDesktop(sys, newName, newCode, newSpec, newType, newIn, newOut, req.price(), date, time, id,
                 newRemarkNumber, newRemarkChecked);
+        guardBatches(sys, oldRows, id);
         return record(sys, id);
     }
 
@@ -336,10 +339,13 @@ public class MobileStockService {
         String sys = sys(system);
         Map<String, Object> old = mobileStockMapper.getRecord(mobileTable(sys), id);
         if (old == null) throw new BusinessException("记录不存在");
+        List<Map<String, Object>> oldRows = mobileStockMapper.desktopRowsByRef(editTable(sys), id, sys);
         mobileStockMapper.deleteRecord(mobileTable(sys), id);
         applyTotal(sys, str(old.get("product_name")), str(old.get("code_number")), str(old.get("specification")),
                 bd(old.get("in_quantity")).negate(), bd(old.get("out_quantity")).negate());
         mobileStockMapper.deleteDesktopByRef(editTable(sys), id, sys);
+        // 库存校验（2026-12-11）：删除已被出掉的手机进货 → 批次变负数 → 整笔回滚
+        guardBatches(sys, oldRows, null);
     }
 
     /**
@@ -424,7 +430,6 @@ public class MobileStockService {
         // 出库未指定价格：HIFO 高价先扣、跨价格组拆行（SELECT … FOR UPDATE）
         List<Map<String, Object>> tiers = mobileStockMapper.hifoTiers(table, productName, codeNumber, specification);
         BigDecimal remaining = out;
-        Map<String, Object> lastTier = null;
         for (Map<String, Object> tier : tiers) {
             if (remaining.signum() <= 0) break;
             BigDecimal available = bd(tier.get("available"));
@@ -436,15 +441,53 @@ public class MobileStockService {
                     tier.get("type") != null ? str(tier.get("type")) : type2, sys, refId,
                     remarkNumber, remarkChecked);
             remaining = remaining.subtract(deduct);
-            lastTier = tier;
         }
-        // 层扣完仍有剩 → 按最低价层兜底插一行（允许负库存，与旧版一致）
+        // 层扣完仍有剩 → 库存不够，整笔拒绝（事务回滚，手机记录也不会留下）。
+        // 2026-12-11 之前这里按最低价层兜底插一行，允许负库存（与旧版一致）；按用户要求改为拒绝。
         if (remaining.compareTo(EPS) > 0) {
-            String fbSpec = lastTier != null && lastTier.get("specification") != null ? str(lastTier.get("specification")) : specification;
-            BigDecimal fbPrice = lastTier != null && lastTier.get("price") != null ? bd(lastTier.get("price"))
-                    : (match != null && match.get("price") != null ? bd(match.get("price")) : BigDecimal.ZERO);
-            insertDesktopRow(table, date, time, codeNumber, productName, BigDecimal.ZERO, remaining, fbSpec, fbPrice, type2, sys, refId,
-                    remarkNumber, remarkChecked);
+            throw new BusinessException("产品 [" + productName + "] 库存不足！可用库存: "
+                    + out.subtract(remaining).stripTrailingZeros().toPlainString()
+                    + "，请求出库: " + out.stripTrailingZeros().toPlainString() + "。请先补录进货");
+        }
+    }
+
+    // ---------- 批次库存校验（2026-12-11） ----------
+
+    /**
+     * 手机写入（新增 / 批量出货 / 编辑 / 删除）完成后，对比本记录镜像行涉及的每个批次（货品 + 编号 + 单价）：
+     * 库存减少的批次，结果不能 < 0，已是负数的批次不能更负。不满足就抛异常，整个事务回滚。
+     * oldRows = 改动前本记录的镜像行（新增时为空）；refId = 改动后仍存在的手机记录（删除时为 null）。
+     */
+    private void guardBatches(String sys, List<Map<String, Object>> oldRows, Integer refId) {
+        List<Map<String, Object>> newRows = refId == null ? List.of()
+                : mobileStockMapper.desktopRowsByRef(editTable(sys), refId, sys);
+        Map<String, Object[]> batches = new LinkedHashMap<>(); // key → {name, code, price, delta}
+        java.util.function.BiConsumer<Map<String, Object>, Integer> add = (row, sign) -> {
+            String name = str(row.get("product_name"));
+            String code = blankToNull(str(row.get("code_number")));
+            BigDecimal price = row.get("price") == null ? BigDecimal.ZERO
+                    : bd(row.get("price")).setScale(2, java.math.RoundingMode.HALF_UP);
+            BigDecimal net = bd(row.get("in_quantity")).max(BigDecimal.ZERO)
+                    .subtract(bd(row.get("out_quantity")).max(BigDecimal.ZERO));
+            String key = keyPart(name) + "|" + keyPart(code) + "|" + price.toPlainString();
+            Object[] b = batches.computeIfAbsent(key, k -> new Object[]{name, code, price, BigDecimal.ZERO});
+            b[3] = ((BigDecimal) b[3]).add(sign > 0 ? net : net.negate());
+        };
+        for (Map<String, Object> r : oldRows) add.accept(r, -1);
+        for (Map<String, Object> r : newRows) add.accept(r, +1);
+
+        for (Object[] b : batches.values()) {
+            BigDecimal delta = (BigDecimal) b[3];
+            if (delta.signum() >= 0) continue;
+            BigDecimal after = nz(mobileStockMapper.availableAtPrice(editTable(sys), (String) b[0], (String) b[1], (BigDecimal) b[2]));
+            BigDecimal before = after.subtract(delta);
+            if (after.signum() < 0 && after.compareTo(before) < 0) {
+                String code = b[1] == null ? "" : "编号 " + b[1] + "，";
+                throw new BusinessException("库存不足：产品 [" + b[0] + "] (" + code + "价格 RM"
+                        + ((BigDecimal) b[2]).stripTrailingZeros().toPlainString() + ") 操作后库存会从 "
+                        + before.stripTrailingZeros().toPlainString() + " 变成 "
+                        + after.stripTrailingZeros().toPlainString() + "。进货已被出掉的请先删出货，出货不够的请先补录进货");
+            }
         }
     }
 

@@ -178,6 +178,17 @@
              #{r.remarkNumber}, #{r.productRemarkChecked})
     </insert>
 
+    <!-- 手机记录对应的桌面镜像行（与 deleteDesktopByRef 同条件，只取在用行）：
+         2026-12-11 手机写入前后对比批次库存，防出成负数 -->
+    <select id="desktopRowsByRef" resultType="java.util.LinkedHashMap">
+        SELECT product_name, code_number, price, in_quantity, out_quantity
+        FROM ${table}
+        WHERE mobile_ref_id = #{refId}
+          AND receiver = 'Mobile'
+          AND target_system = #{system}
+          AND deleted_at IS NULL
+    </select>
+
     <delete id="deleteDesktopByRef">
         DELETE FROM ${table}
         WHERE mobile_ref_id = #{refId}

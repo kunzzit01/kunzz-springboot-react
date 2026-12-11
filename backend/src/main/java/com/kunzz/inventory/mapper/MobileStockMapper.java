@@ -83,6 +83,11 @@ public interface MobileStockMapper {
     /** 镜像单行插入（receiver='Mobile'，含 mobile_ref_id） */
     int insertDesktopRow(@Param("table") String table, @Param("r") Map<String, Object> r);
 
+    /** 手机记录对应的在用镜像行（product_name/code_number/price/in_quantity/out_quantity） */
+    List<Map<String, Object>> desktopRowsByRef(@Param("table") String table,
+                                               @Param("refId") Integer refId,
+                                               @Param("system") String system);
+
     /** 按 mobile_ref_id 精准删除镜像行（出货拆行会产生多行，一并删） */
     int deleteDesktopByRef(@Param("table") String table,
                            @Param("refId") Integer refId,
