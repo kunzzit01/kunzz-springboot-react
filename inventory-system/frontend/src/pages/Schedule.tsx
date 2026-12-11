@@ -170,6 +170,8 @@ export default function Schedule() {
   recordsRef.current = records
   const modifiedRef = useRef<Map<string, { employeeId: number; dateStr: string; value: string }>>(new Map())
   const dirtyCellsRef = useRef<Map<string, string>>(new Map())
+  // 每格上次交给 React 的 __html：脏单元格必须沿用它，prop 一变 React 就会重写 innerHTML，光标跳回最前
+  const renderedHtmlRef = useRef<Map<string, string>>(new Map())
 
   const showMsg = useCallback((msg: string, type = 'success') => showToast(msg, type), [])
 
@@ -520,7 +522,18 @@ export default function Schedule() {
     const cd = getCellDisplay(rec)
     cell.style.background = cd.color !== 'transparent' ? cd.color : ''
     cell.style.color = cd.textColor || '#000'
-    if (cd.shiftCode) cell.textContent = cd.shiftCode
+    if (cd.shiftCode && (cell.textContent || '').trim() !== cd.shiftCode) {
+      cell.textContent = cd.shiftCode
+      // 用户还在这格里打字：重写文字后把光标放回末尾，不让它跳到最前
+      if (document.activeElement === cell && cell.firstChild) {
+        const range = document.createRange()
+        range.setStart(cell.firstChild, cd.shiftCode.length)
+        range.collapse(true)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+      }
+    }
   }
 
   const autoSaveCell = async (empId: number, dateStr: string, cell: HTMLDivElement) => {
@@ -542,7 +555,8 @@ export default function Schedule() {
           cell.innerHTML = '&nbsp;'
         }
         unmarkModified(cellKey(empId, dateStr))
-        dirtyCellsRef.current.delete(cellKey(empId, dateStr))
+        // 焦点仍在格内就先不清脏标记：清了 prop 会变，React 重写 innerHTML 光标跳前；留给 blur 清
+        if (document.activeElement !== cell) dirtyCellsRef.current.delete(cellKey(empId, dateStr))
         return
       }
       const valueInfo = determineCellValueType(value)
@@ -566,7 +580,7 @@ export default function Schedule() {
       })
       applyCellDisplay(cell, rec)
       unmarkModified(cellKey(empId, dateStr))
-      dirtyCellsRef.current.delete(cellKey(empId, dateStr))
+      if (document.activeElement !== cell) dirtyCellsRef.current.delete(cellKey(empId, dateStr))
     } catch (e) {
       console.error('自动保存失败:', e)
       showMsg('自动保存失败，请稍后重试', 'error')
@@ -620,8 +634,10 @@ export default function Schedule() {
     cell.classList.add('modified')
     markModified(empId, dateStr, value)
     // 标记脏单元格：React 渲染时保持上次写入的 html，避免覆盖用户正在编辑的内容
-    if (!dirtyCellsRef.current.has(cellKey(empId, dateStr))) {
-      dirtyCellsRef.current.set(cellKey(empId, dateStr), cell.innerHTML)
+    // 必须记"上次渲染的 html"而不是当前 DOM：否则 prop 变化 → React 重写 innerHTML → 光标跳到最前（打 DO 变 OD）
+    const dk = cellKey(empId, dateStr)
+    if (!dirtyCellsRef.current.has(dk)) {
+      dirtyCellsRef.current.set(dk, renderedHtmlRef.current.get(dk) ?? cell.innerHTML)
     }
     // 输入停顿后自动保存（不依赖 blur，与线上"内容自动保存"一致）
     scheduleAutoSave(empId, dateStr, cell)
@@ -648,6 +664,8 @@ export default function Schedule() {
     delete cell.dataset.origValue
     delete cell.dataset.origBg
     delete cell.dataset.origText
+    // 聚焦期间已自动保存完的格：此时才清脏标记（还没保存的留给 autoSaveCell 清）
+    if (!modifiedRef.current.has(cellKey(empId, dateStr))) dirtyCellsRef.current.delete(cellKey(empId, dateStr))
     if (hasChanged) scheduleAutoSave(empId, dateStr, cell)
   }
 
@@ -1162,6 +1180,8 @@ export default function Schedule() {
                       const content = raw === '\u00A0' ? raw : escapeHtml(raw)
                       // 脏单元格：保持 React 上次写入的 html，避免重渲染覆盖用户正在编辑的内容
                       const dirtyHtml = dirtyCellsRef.current.get(key)
+                      const html = dirtyHtml !== undefined ? dirtyHtml : content
+                      renderedHtmlRef.current.set(key, html)
                       return (
                         <div key={day} className={cls} style={style}
                           contentEditable suppressContentEditableWarning
@@ -1176,7 +1196,7 @@ export default function Schedule() {
                           onMouseEnter={handleCellMouseEnter}
                           onMouseUp={handleCellMouseUp}
                           onPaste={handleCellPaste}
-                          dangerouslySetInnerHTML={{ __html: dirtyHtml !== undefined ? dirtyHtml : content }}
+                          dangerouslySetInnerHTML={{ __html: html }}
                         />
                       )
                     })}
