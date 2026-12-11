@@ -491,8 +491,7 @@ export default function StockInout() {
       // A2. 批量删除 (Ctrl+D)：未开启→进入批量模式；已开启→确认删除
       if (!e.shiftKey && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
         e.preventDefault()
-        if (!canDelete) return
-        if (batchMode) confirmBatchDelete(); else toggleBatch()
+        if (batchMode) confirmBatchDelete(); else toggleBatch() // 两者都会先检查「删除人」并提示
         return
       }
       // A3. 打开新增记录弹窗 (Ctrl+Shift+A)
@@ -1589,9 +1588,15 @@ export default function StockInout() {
     if (unsavedRef.current === 0 && blocker.state === 'blocked') blocker.proceed()
     else if (blocker.state === 'blocked') blocker.reset()
   }
+  // 删除按钮对所有人显示（2026-12-11 用户定稿），但没勾「删除人」的点了只提示、不弹 PIN；后端同样拒绝
+  const denyDelete = () => {
+    if (canDelete) return false
+    showMsg('你没有删除权限，请联系人事部在「权限设定 → 库存 → 进出货」勾选「删除人」', 'error')
+    return true
+  }
   // 删除前输 PIN（代替原来的 window.confirm）；验证通过后才真正调删除接口
   const remove = (r: StockInout) => {
-    if (!canDelete) return
+    if (denyDelete()) return
     setPinAsk({
       title: `删除记录：${r.productName}（${r.date}）`,
       run: async (token) => {
@@ -1626,7 +1631,10 @@ export default function StockInout() {
   }
 
   // ---- 批量删除 ----
-  const toggleBatch = () => { setBatchMode(!batchMode); setSelected(new Set()) }
+  const toggleBatch = () => {
+    if (!batchMode && denyDelete()) return
+    setBatchMode(!batchMode); setSelected(new Set())
+  }
 
   // ---- 货品进出货统计（弹窗）：货品名 100% 精确匹配（对齐 kunzztest 货品统计做法） ----
   const openCheck = () => {
@@ -1653,7 +1661,7 @@ export default function StockInout() {
   }
   // 批量删除只输一次 PIN：令牌 3 分钟内对本人有效，循环里复用
   const confirmBatchDelete = () => {
-    if (selected.size === 0 || !canDelete) return
+    if (selected.size === 0 || denyDelete()) return
     const ids = [...selected]
     setPinAsk({
       title: `删除选中的 ${ids.length} 条记录`,
@@ -1849,11 +1857,9 @@ export default function StockInout() {
                   {saving ? <><i className="fas fa-spinner fa-spin"></i> 保存中...</> : <><i className="fas fa-save" /> 批量保存 ({newRows.length})</>}
                 </button>
               )}
-              {canDelete && (
-                <button className={'btn ' + (batchMode ? 'btn-secondary' : 'btn-danger')} onClick={toggleBatch}>
-                  <i className="fas fa-trash-alt" /> {batchMode ? '取消批量' : '批量删除'}
-                </button>
-              )}
+              <button className={'btn ' + (batchMode ? 'btn-secondary' : 'btn-danger')} onClick={toggleBatch}>
+                <i className="fas fa-trash-alt" /> {batchMode ? '取消批量' : '批量删除'}
+              </button>
               {batchMode && (
                 <button className="btn btn-success" disabled={selected.size === 0} onClick={confirmBatchDelete}><i className="fas fa-check" /> 确认删除 ({selected.size})</button>
               )}
@@ -2045,7 +2051,7 @@ export default function StockInout() {
                         ) : (
                           <>
                             <button className="action-btn edit-btn" onClick={() => startEdit(r)} title="编辑"><i className="fas fa-edit" /></button>
-                            {canDelete && <button className="action-btn delete-btn" onClick={() => remove(r)} title="删除（需输入 PIN）"><i className="fas fa-trash" /></button>}
+                            <button className="action-btn delete-btn" onClick={() => remove(r)} title="删除（需「删除人」权限 + PIN）"><i className="fas fa-trash" /></button>
                           </>
                         )}
                       </td>
