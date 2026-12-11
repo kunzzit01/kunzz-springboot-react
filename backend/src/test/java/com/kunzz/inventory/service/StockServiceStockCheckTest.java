@@ -345,6 +345,42 @@ class StockServiceStockCheckTest {
                 .hasMessageContaining("从 3 变成 -1");
     }
 
+    // ---------------------------------------------------------------- 删除又恢复：不重复计算（2026-12-11）
+
+    @Test
+    void editSync_marksReplacedBranchRows_withSyncMarker_butUserDeleteUsesUserName() {
+        central(1, "KITCHEN TOWEL", "US 0017", "16.63", "10", null);
+        central(3, "KITCHEN TOWEL", "US 0017", "16.63", null, "5");
+        central.get(3).setTargetSystem("j1");
+        j1(50, "KITCHEN TOWEL", "US 0017", "16.63", "5", "0").put("main_record_id", 3);
+
+        // 编辑：旧版分店行用 SYNC_REPLACED_BY 软删（恢复时会跳过）
+        service.updateInout(3, req("KITCHEN TOWEL", "US 0017", "16.63", null, "4", "j1"), null, "HY");
+        verify(stockInoutMapper).softDeleteBranchEditByMainId("j1stockedit_data", 3, "j1", StockService.SYNC_REPLACED_BY);
+        verify(stockInoutMapper).softDeleteBranchInoutByMainId("j1stockinout_data", 3, StockService.SYNC_REPLACED_BY);
+
+        // 删除：分店行用操作人名字软删（恢复时会恢复这一版）
+        service.deleteInout(3, "HY", null);
+        verify(stockInoutMapper).softDeleteBranchEditByMainId("j1stockedit_data", 3, "j1", "HY");
+        assertThat("HY").isNotEqualTo(StockService.SYNC_REPLACED_BY);
+    }
+
+    @Test
+    void restoreSql_skipsRowsReplacedByEditSync() throws Exception {
+        String xml;
+        try (var in = getClass().getClassLoader().getResourceAsStream("mapper/StockInoutMapper.xml")) {
+            xml = new String(Objects.requireNonNull(in).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                    .replace("&lt;", "<").replace("&gt;", ">");
+        }
+        String skip = "(deleted_by IS NULL OR deleted_by <> '" + StockService.SYNC_REPLACED_BY + "')";
+        for (String id : List.of("restoreBranchInoutByMainId", "restoreBranchEditByMainId")) {
+            int start = xml.indexOf("<update id=\"" + id + "\">");
+            int end = xml.indexOf("</update>", start);
+            assertThat(start).as(id + " exists").isGreaterThanOrEqualTo(0);
+            assertThat(xml.substring(start, end)).as(id + " skips sync-replaced rows").contains(skip);
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void central(int id, String name, String code, String price, String in, String out) {

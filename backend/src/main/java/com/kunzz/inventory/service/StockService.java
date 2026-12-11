@@ -40,6 +40,13 @@ public class StockService {
     private final StockMinimumMapper stockMinimumMapper;
     private final MobileStockService mobileStockService;
 
+    /**
+     * 编辑中央出货到分店时，被替换掉的旧版分店行用这个 deleted_by 标记软删。
+     * StockInoutMapper.xml 的 restoreBranch*ByMainId 靠这个值跳过旧版本（防恢复时重复计算），
+     * 改这个值必须同时改 SQL 里的 'System'。
+     */
+    static final String SYNC_REPLACED_BY = "System";
+
     // ---------- 库存台账 ----------
 
     @Transactional(readOnly = true)
@@ -730,14 +737,14 @@ public class StockService {
 
         // 1) 旧分店清理：不再出货 / 目标改了 / 货品改了 → 删除旧分店记录（避免残留）
         if (oldBranch != null && (!nowOutgoing || !newIsBranch || !oldBranch.equals(newTarget) || productChanged)) {
-            stockInoutMapper.softDeleteBranchInoutByMainId(oldBranch + "stockinout_data", id, "System");
-            stockInoutMapper.softDeleteBranchEditByMainId(oldBranch + "stockedit_data", id, oldBranch, "System");
+            stockInoutMapper.softDeleteBranchInoutByMainId(oldBranch + "stockinout_data", id, SYNC_REPLACED_BY);
+            stockInoutMapper.softDeleteBranchEditByMainId(oldBranch + "stockedit_data", id, oldBranch, SYNC_REPLACED_BY);
         }
 
         // 2) 新分店写入：出货到分店 → 软删该分店旧记录后重建（保证数量/价格/目标一致）
         if (nowOutgoing && newIsBranch) {
-            stockInoutMapper.softDeleteBranchInoutByMainId(newTarget + "stockinout_data", id, "System");
-            stockInoutMapper.softDeleteBranchEditByMainId(newTarget + "stockedit_data", id, newTarget, "System");
+            stockInoutMapper.softDeleteBranchInoutByMainId(newTarget + "stockinout_data", id, SYNC_REPLACED_BY);
+            stockInoutMapper.softDeleteBranchEditByMainId(newTarget + "stockedit_data", id, newTarget, SYNC_REPLACED_BY);
             insertBranchInout(newTarget, req, id);
             insertBranchEdit(newTarget, req, id, s.getRemarkNumber(), Boolean.TRUE.equals(s.getProductRemarkChecked()),
                     remarkTable(newTarget));

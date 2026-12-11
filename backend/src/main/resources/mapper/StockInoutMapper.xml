@@ -188,14 +188,21 @@
         WHERE main_record_id = #{mainId} AND target_system = #{targetSystem} AND deleted_at IS NULL
     </update>
 
+    <!-- 恢复中央出货到分店时，连带恢复分店记录。
+         2026-12-11 修复重复计算：编辑中央记录时，旧版分店行被 deleted_by='System' 软删并重建新行
+         （StockService.updateInout 分店同步）。以前恢复会把这些「已被替换的旧版本」一起恢复，
+         分店进货重复计算。现在只恢复随删除一起删掉的那一版（deleted_by 为操作人或空），
+         'System' 删掉的旧版本永远不恢复。 -->
     <update id="restoreBranchInoutByMainId">
         UPDATE ${table} SET deleted_at = NULL, deleted_by = NULL
         WHERE main_record_id = #{mainId} AND deleted_at IS NOT NULL
+          AND (deleted_by IS NULL OR deleted_by &lt;&gt; 'System')
     </update>
 
     <update id="restoreBranchEditByMainId">
         UPDATE ${table} SET deleted_at = NULL, deleted_by = NULL
         WHERE main_record_id = #{mainId} AND target_system = #{targetSystem} AND deleted_at IS NOT NULL
+          AND (deleted_by IS NULL OR deleted_by &lt;&gt; 'System')
     </update>
 
     <!-- 同前缀所有备注编号 + 净库存（对齐旧系统 generateRemarkCode 的查询） -->
