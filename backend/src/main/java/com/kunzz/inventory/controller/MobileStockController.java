@@ -36,6 +36,7 @@ public class MobileStockController {
     private final com.kunzz.inventory.realtime.RealtimeService realtimeService;
     private final StaffMapper staffMapper;
     private final ObjectMapper objectMapper;
+    private final com.kunzz.inventory.service.StockDeletePinService stockDeletePinService;
 
     // ---------- 权限（双层：① users.branch 对齐旧 session branch 校验，KH 全通；
     // ② 页面权限树 stock_inventory.system：配置过则须包含对应分店，未配置（老手机账号）→ 放行） ----------
@@ -131,10 +132,16 @@ public class MobileStockController {
         return ApiResponse.ok(updated);
     }
 
-    /** 删除（mobile 硬删 + total 反冲 + mobile_ref_id 级联删桌面行）→ 全站实时推送 */
+    /**
+     * 删除（mobile 硬删 + total 反冲 + mobile_ref_id 级联删桌面行）→ 全站实时推送。
+     * 2026-12-11（task 2026-12-11-delete-pin）：与电脑版同一道门——须勾「删除人」，并带 PIN 验证后的令牌
+     * （请求头 X-Delete-Token，由 POST /api/stock/inout/delete-pin/verify 签发）。手机页面目前没有删除按钮。
+     */
     @DeleteMapping("/records/{id}")
     public ApiResponse<Void> delete(@PathVariable Integer id, @RequestParam(defaultValue = "j1") String system,
+                                    @RequestHeader(value = "X-Delete-Token", required = false) String deleteToken,
                                     Authentication authentication) {
+        stockDeletePinService.requireGrant(user(authentication), deleteToken);
         assertBranch(authentication, system);
         mobileStockService.delete(id, system);
         realtimeService.notifyStockChanged("all");

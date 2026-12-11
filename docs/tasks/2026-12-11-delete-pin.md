@@ -43,8 +43,11 @@
 
 - 后端：javac 全量编译通过（本机无 mvn，用 ~/.m2 依赖直接编译）。
 - 前端：`tsc --noEmit -p tsconfig.app.json` 通过。
-- 未连库实测（本机无数据库）；上线前需执行 SQL，再按 README 手工走一遍流程。
+- 未连库实测（本机无数据库）；上线前需执行 SQL，再手工走一遍流程（输对删除 / 连错 3 次被取消 / 人事部勾回）。
 
-## 未覆盖
+## 补充：手机删除接口（第二个提交）
 
-- 手机版（/api/mobile）的进出货删除不在本任务范围，未加 PIN。
+- 手机页面本来没有删除按钮，但 `DELETE /api/stock/mobile/records/{id}` 仍开着，只校验分店，且是硬删、无撤销。
+- 已加同一道门：须勾「删除人」+ 请求头 `X-Delete-Token`（PIN 验证令牌）。白名单追加：
+  - backend/src/main/java/com/kunzz/inventory/controller/MobileStockController.java
+  - inventory-system/frontend/src/api/mobile.ts（`deleteMobileRecord` 增加令牌参数，目前无调用方）

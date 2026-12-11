@@ -76,8 +76,9 @@ export const createMobileRecord = (data: MobileRecordPayload) =>
 export const updateMobileRecord = (id: number, data: MobileRecordPayload) =>
   http.put<unknown, MobileRecord>(`/stock/mobile/records/${id}`, data)
 
-export const deleteMobileRecord = (id: number, system: string) =>
-  http.delete<unknown, void>(`/stock/mobile/records/${id}`, { params: { system } })
+// 手机页面目前没有删除按钮；后端要求「删除人」权限 + PIN 令牌（先调 api/index.ts 的 verifyDeletePin）
+export const deleteMobileRecord = (id: number, system: string, deleteToken: string) =>
+  http.delete<unknown, void>(`/stock/mobile/records/${id}`, { params: { system }, headers: { 'X-Delete-Token': deleteToken } })
 
 export const getMobilePriceTiers = (system: string, productName: string, codeNumber?: string) =>
   http.get<unknown, MobilePriceTier[]>('/stock/mobile/price-tiers', {
