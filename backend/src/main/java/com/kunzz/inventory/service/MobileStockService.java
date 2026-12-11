@@ -37,6 +37,8 @@ public class MobileStockService {
     /** 复用桌面同一套「在库备注编号」判定（task 2026-11-03-mobile-remark-sync） */
     private final com.kunzz.inventory.mapper.StockInoutMapper stockInoutMapper;
     private final com.kunzz.inventory.mapper.StockDataSystemMapper stockDataSystemMapper;
+    /** 与后台网页共用的货品锁，防同时出货（2026-12-11） */
+    private final StockBatchLock stockBatchLock;
 
     private static final BigDecimal EPS = new BigDecimal("0.0001");
 
@@ -93,13 +95,15 @@ public class MobileStockService {
      * 电话版批量出货（对齐旧 batch_save）：前端改「剩余量」→ 差值 = 出货量 → 已按价格层拆行。
      * 事务内：预检（按 product+price 聚合，不按 spec 过滤，与旧版一致）→ 逐行 mobile 主写 + 桌面镜像直写 + total 缓存增减。
      */
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public List<Map<String, Object>> batchSave(MobileBatchSaveRequest req, String operator) {
         String sys = sys(req.system());
         if (req.rows() == null || req.rows().isEmpty()) throw new BusinessException("没有要保存的出货行");
         LocalDate date = req.documentDate() != null ? req.documentDate() : LocalDate.now();
         // 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝
         TxnDateGuard.requireSane(date);
+        // 同时出货防护：先锁本单所有货品，再做预检
+        stockBatchLock.lock(req.rows().stream().map(r -> normalizeName(r.productName())).toArray(String[]::new));
 
         // ① 预检：按 (product, code, price) 聚合出货量，跨规格比对可用库存（对齐旧 outSummary 校验）
         Map<String, BigDecimal> summary = new LinkedHashMap<>();
@@ -199,11 +203,12 @@ public class MobileStockService {
 
     // ---------- 创建（对齐 handlePost） ----------
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public Map<String, Object> create(MobileStockRequest req) {
         String sys = sys(req.system());
         String name = normalizeName(req.productName());
         if (name == null) throw new BusinessException("产品名称不能为空");
+        stockBatchLock.lock(name);
         LocalDate date = req.date() != null ? req.date() : LocalDate.now();
         // 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝
         TxnDateGuard.requireSane(date);
@@ -255,7 +260,7 @@ public class MobileStockService {
 
     // ---------- 更新（对齐 handlePut：关键字段变更 → 撤旧加新；否则差值回补；桌面镜像删旧重同步） ----------
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public Map<String, Object> update(Integer id, MobileStockRequest req) {
         String sys = sys(req.system());
         String table = mobileTable(sys);
@@ -264,6 +269,7 @@ public class MobileStockService {
 
         String newName = req.productName() != null ? normalizeName(req.productName())
                 : str(old.get("product_name"));
+        stockBatchLock.lock(str(old.get("product_name")), newName);
         LocalDate date = req.date() != null ? req.date() : toLocalDate(old.get("date"));
         // 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝（历史脏数据改单时也会被拦下）
         TxnDateGuard.requireSane(date);
@@ -334,11 +340,12 @@ public class MobileStockService {
 
     // ---------- 删除（对齐 handleDelete：mobile 硬删 + total 反冲 + mobile_ref_id 级联删桌面行） ----------
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public void delete(Integer id, String system) {
         String sys = sys(system);
         Map<String, Object> old = mobileStockMapper.getRecord(mobileTable(sys), id);
         if (old == null) throw new BusinessException("记录不存在");
+        stockBatchLock.lock(str(old.get("product_name")));
         List<Map<String, Object>> oldRows = mobileStockMapper.desktopRowsByRef(editTable(sys), id, sys);
         mobileStockMapper.deleteRecord(mobileTable(sys), id);
         applyTotal(sys, str(old.get("product_name")), str(old.get("code_number")), str(old.get("specification")),

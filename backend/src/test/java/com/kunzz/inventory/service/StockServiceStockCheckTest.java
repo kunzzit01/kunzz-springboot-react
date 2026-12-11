@@ -50,7 +50,7 @@ class StockServiceStockCheckTest {
     @BeforeEach
     void setUp() {
         service = new StockService(stockDataRepository, stockInoutRepository, minimumRepository, sotRepository,
-                categoryRepository, stockInoutMapper, stockMinimumMapper, mobileStockService);
+                categoryRepository, stockInoutMapper, stockMinimumMapper, mobileStockService, mock(StockBatchLock.class));
 
         when(stockInoutMapper.availableStockCentral(anyString(), any(), any())).thenAnswer(inv -> {
             String p = inv.getArgument(0); String c = inv.getArgument(1); BigDecimal pr = inv.getArgument(2);

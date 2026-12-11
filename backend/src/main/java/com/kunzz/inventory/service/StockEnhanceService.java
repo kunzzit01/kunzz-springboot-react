@@ -40,7 +40,7 @@ public class StockEnhanceService {
                 PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "deletedAt")));
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 调用 restoreInout（加锁），事务级别要跟它一致
     public void restore(Integer id) {
         stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));

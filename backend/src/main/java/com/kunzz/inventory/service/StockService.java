@@ -39,6 +39,8 @@ public class StockService {
     private final StockInoutMapper stockInoutMapper;
     private final StockMinimumMapper stockMinimumMapper;
     private final MobileStockService mobileStockService;
+    /** 进出货按货品加锁，防同时出货（2026-12-11） */
+    private final StockBatchLock stockBatchLock;
 
     /**
      * 编辑中央出货到分店时，被替换掉的旧版分店行用这个 deleted_by 标记软删。
@@ -216,10 +218,12 @@ public class StockService {
         return new PageResult<>(p.getTotalElements(), p.getContent());
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public StockInout createInout(StockInoutRequest req, String system) {
         // ====== 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝，防前端把 2026 提交成 0015 ======
         TxnDateGuard.requireSane(req.date());
+        // 同时出货防护：先锁货品，再查库存（锁到事务提交后才放）
+        stockBatchLock.lock(req.productName());
 
         boolean isIncoming = req.inQuantity() != null && req.inQuantity().signum() > 0;
         boolean isOutgoing = req.outQuantity() != null && req.outQuantity().signum() > 0;
@@ -632,10 +636,11 @@ public class StockService {
     }
 
     /** 编辑进出货记录；operator = 当前登录用户显示名（只用于记录「编辑人」updated_by） */
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public StockInout updateInout(Integer id, StockInoutRequest req, String system, String operator) {
         // ====== 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝，同创建路径 ======
         TxnDateGuard.requireSane(req.date());
+        stockBatchLock.lock(req.productName()); // 新货品；原货品读到记录后再锁（见下）
 
         // ====== 单价校验（对齐旧系统：不能为空且不能小于 0；0 合法） ======
         if (req.price() == null || req.price().signum() < 0) {
@@ -645,6 +650,7 @@ public class StockService {
             // 库存校验（2026-12-11）：编辑不能把分店批次出成负数
             Map<String, Object> before = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
             if (before == null) throw new BusinessException(404, "记录不存在");
+            stockBatchLock.lock((String) before.get("product_name"));
             checkStockOnEdit(system, (String) before.get("product_name"), before.get("code_number"), before.get("price"),
                     qty(before.get("in_quantity")), qty(before.get("out_quantity")),
                     before.get("target_system") == null ? null : String.valueOf(before.get("target_system")), req);
@@ -678,6 +684,7 @@ public class StockService {
 
         StockInout s = stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));
+        stockBatchLock.lock(s.getProductName());
 
         // ====== 库存校验（2026-12-11）：编辑不能把批次出成负数（之前编辑完全不校验，SABA WHOLE -20 由此产生） ======
         // 中央出货到分店的记录，来源仍是中央 → 按中央表校验
@@ -753,11 +760,12 @@ public class StockService {
     }
 
     /** 软删除 */
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public void deleteInout(Integer id, String deletedBy, String system) {
         if (system != null && List.of("j1", "j2", "j3").contains(system)) {
             // 库存校验（2026-12-11，J2 SOMI MISO RAMEN SOUP -2 事故：进货被出掉后再删除进货）
             Map<String, Object> row = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
+            if (row != null) stockBatchLock.lock((String) row.get("product_name"));
             if (row != null && row.get("deleted_at") == null && qty(row.get("in_quantity")).signum() > 0) {
                 String name = (String) row.get("product_name");
                 requireBatchNotNegative(system, name, row.get("code_number"), row.get("price"),
@@ -786,6 +794,7 @@ public class StockService {
         }
         StockInout s = stockInoutRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "记录不存在"));
+        stockBatchLock.lock(s.getProductName());
 
         // ====== 库存校验（2026-12-11）：删除不能把批次变成负数 ======
         if (s.getDeletedAt() == null && !"SOT".equalsIgnoreCase(normCode(s.getTargetSystem()))) {
@@ -821,7 +830,7 @@ public class StockService {
     }
 
     /** 批量恢复软删除记录（撤销删除，与 deleteInout 双向联动镜像） */
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED) // 配合 StockBatchLock，见该类说明
     public void restoreInout(List<Integer> ids, String system) {
         if (ids == null || ids.isEmpty()) return;
         boolean branch = system != null && List.of("j1", "j2", "j3").contains(system);
@@ -829,6 +838,7 @@ public class StockService {
             if (branch) {
                 // 库存校验（2026-12-11）：恢复出货不能把批次变成负数（恢复进货只会变多，不拦）
                 Map<String, Object> deletedRow = stockInoutMapper.findBranchRowById(system + "stockedit_data", id);
+                if (deletedRow != null) stockBatchLock.lock((String) deletedRow.get("product_name"));
                 if (deletedRow != null && deletedRow.get("deleted_at") != null) {
                     String name = (String) deletedRow.get("product_name");
                     requireBatchNotNegative(system, name, deletedRow.get("code_number"), deletedRow.get("price"),
@@ -863,6 +873,7 @@ public class StockService {
             }
             StockInout s = stockInoutRepository.findById(id).orElse(null);
             if (s == null) continue;
+            stockBatchLock.lock(s.getProductName());
             // 库存校验（2026-12-11）：恢复中央出货不能把中央批次变成负数
             if (s.getDeletedAt() != null && !"SOT".equalsIgnoreCase(normCode(s.getTargetSystem()))) {
                 requireBatchNotNegative("central", s.getProductName(), s.getCodeNumber(), s.getPrice(),

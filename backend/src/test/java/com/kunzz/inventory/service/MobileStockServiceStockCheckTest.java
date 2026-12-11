@@ -47,7 +47,7 @@ class MobileStockServiceStockCheckTest {
 
     @BeforeEach
     void setUp() {
-        service = new MobileStockService(mobileStockMapper, stockEditMapper, stockInoutMapper, stockDataSystemMapper);
+        service = new MobileStockService(mobileStockMapper, stockEditMapper, stockInoutMapper, stockDataSystemMapper, org.mockito.Mockito.mock(StockBatchLock.class));
 
         when(mobileStockMapper.insertRecord(eq("j1stockeditmobile_data"), anyMap())).thenAnswer(inv -> {
             Map<String, Object> r = inv.getArgument(1);
