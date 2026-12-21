@@ -120,6 +120,14 @@
          批次口径与「总库存」分行一致：货品 + 规格 + 显示价（编号已固定），净库存 = SUM(in) - SUM(out)。
          停用检查以前用 netStockByCode 合计：一批 +5、一批 -5 合计 0 也能停用；改为逐批次。
          productName 非空时只看这个货品名（改编号用：同一编号挂在别的货品名下的库存不算这一行的） -->
+    <!-- 同编号的货品名（2026-12-21 task 2026-12-21-product-code-unique）：同名不同单价可共用编号，不同名不行 -->
+    <select id="namesByCode" resultType="java.lang.String">
+        SELECT DISTINCT product_name FROM stock_data
+        WHERE TRIM(product_code) = TRIM(#{productCode})
+        <if test="excludeId != null">AND id &lt;&gt; #{excludeId}</if>
+        LIMIT 10
+    </select>
+
     <select id="nonZeroBatchesByCode" resultType="java.util.LinkedHashMap">
         SELECT product_name, specification, ROUND(price, 2) AS price,
                COALESCE(SUM(in_quantity), 0) - COALESCE(SUM(out_quantity), 0) AS stock

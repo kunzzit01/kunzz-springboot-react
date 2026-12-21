@@ -48,6 +48,9 @@ public interface StockProductMapper {
                                                              @Param("productCode") String productCode,
                                                              @Param("productName") String productName);
 
+    /** 同编号下的货品名（排除某行；去重，最多 10 个）：货品种类新增/改编号时查「编号是否已被别的货品名占用」 */
+    java.util.List<String> namesByCode(@Param("productCode") String productCode, @Param("excludeId") Integer excludeId);
+
     /** 删除记录 */
     int deleteRow(@Param("id") Integer id);
 }

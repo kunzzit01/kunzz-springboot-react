@@ -124,6 +124,8 @@ public class StockProductService {
         r.put("approver", body.getOrDefault("approver", ""));
         r.put("systemAssign", body.getOrDefault("system_assign", ""));
         // 有批准权限的人新增 → 直接批准（批准人写成本次操作人），不用再去点「批准」按钮
+        // 编号不能被别的货品名占用（同名不同单价可以共用编号）
+        assertCodeNotUsedByOtherName(str(body.get("product_code")), str(r.get("productName")), null, null);
         autoApproveIfBlank(r, operator, autoApprove, str(body.get("approver")));
         stockProductMapper.insertRow(r);
         // 单价/冰箱分类/位次 按系统写进 stock_data_system（stock_data 上那三列保留但不再读写）
@@ -161,6 +163,11 @@ public class StockProductService {
         if (before == null) throw new BusinessException(404, "记录不存在");
         // 改编号：旧编号下还有库存就不让改（2026-12-21，见 assertNoStockBeforeCodeChange）
         if (body.containsKey("product_code")) assertNoStockBeforeCodeChange(before, body.get("product_code"));
+        // 改了编号 → 新编号不能被别的货品名占用（只改名不查：改名会级联同名所有行，不会造成新的共用）
+        if (body.containsKey("product_code") && codeChanged(before, body.get("product_code"))) {
+            String nameAfter = r.get("productName") != null ? str(r.get("productName")) : str(before.get("product_name"));
+            assertCodeNotUsedByOtherName(str(body.get("product_code")), nameAfter, id, str(before.get("product_name")));
+        }
         // 旧价必须在**写之前**取：按系统的三件套也是下面这一步写的，写后再读拿到的就是新价，
         // 会变成"价格未变不记录"（与 9/3 那起 update 后才 findById 的坑同一类，这里直接把值传下去，结构上防住）
         String logSys = explicitSystem(body.get("system"));
@@ -431,6 +438,40 @@ public class StockProductService {
         int n = stockProductMapper.approveRow(id, approver);
         if (n == 0) throw new BusinessException(404, "记录不存在");
         return Map.of("success", true);
+    }
+
+    /** 编号是否真的改了（去空格、忽略大小写比较） */
+    private boolean codeChanged(Map<String, Object> before, Object newCodeRaw) {
+        return !str(before.get("product_code")).trim().equalsIgnoreCase(newCodeRaw == null ? "" : String.valueOf(newCodeRaw).trim());
+    }
+
+    /**
+     * 编号唯一性（2026-12-21，task 2026-12-21-product-code-unique）：
+     * 同编号 + 同货品名（不同单价/供应商）可以有多行；同编号 + 不同货品名不允许。
+     * 线上曾出现 DI 0103、PI 0031 被不同货品共用 → 进出货选编号时带出第一个货品（可能带错）、停用按编号会牵连。
+     * excludeId = 正在编辑的那一行；alsoSameName = 改名前的旧名（改名会级联，旧名的行改完也是新名，不算冲突）。
+     */
+    private void assertCodeNotUsedByOtherName(String code, String name, Integer excludeId, String alsoSameName) {
+        String c = code == null ? "" : code.trim();
+        if (c.isEmpty()) return;
+        String me = sameNameKey(name);
+        String old = alsoSameName == null ? null : sameNameKey(alsoSameName);
+        List<String> others = new ArrayList<>();
+        for (String n : stockProductMapper.namesByCode(c, excludeId)) {
+            String k = sameNameKey(n);
+            if (k.isEmpty() || k.equals(me) || k.equals(old)) continue;
+            String shown = decodeHtml(n).trim();
+            if (!others.contains(shown)) others.add(shown);
+        }
+        if (!others.isEmpty()) {
+            throw new BusinessException("编号 " + c + " 已经被其它货品使用：" + String.join("、", others)
+                    + "。同一个编号只能给同一个货品（同名不同单价可以共用），请换一个编号");
+        }
+    }
+
+    /** 货品名比较键：解码 &amp; 等实体 + 折叠空白 + 忽略大小写（与 MySQL 默认排序规则一致） */
+    private String sameNameKey(String n) {
+        return ProductName.normalize(decodeHtml(n == null ? "" : n)).trim().toUpperCase();
     }
 
     /** HTML 实体解码（老库 product_name 等字段含 &amp; 等实体，对齐线上 decodeHtml） */
