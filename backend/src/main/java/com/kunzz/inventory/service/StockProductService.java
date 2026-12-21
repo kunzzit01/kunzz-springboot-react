@@ -159,6 +159,8 @@ public class StockProductService {
         // 拿到的是新价，与 body 相等 → “价格未变不记录” → 日志从未写入）
         Map<String, Object> before = stockProductMapper.findById(id);
         if (before == null) throw new BusinessException(404, "记录不存在");
+        // 改编号：旧编号下还有库存就不让改（2026-12-21，见 assertNoStockBeforeCodeChange）
+        if (body.containsKey("product_code")) assertNoStockBeforeCodeChange(before, body.get("product_code"));
         // 旧价必须在**写之前**取：按系统的三件套也是下面这一步写的，写后再读拿到的就是新价，
         // 会变成"价格未变不记录"（与 9/3 那起 update 后才 findById 的坑同一类，这里直接把值传下去，结构上防住）
         String logSys = explicitSystem(body.get("system"));
@@ -256,12 +258,56 @@ public class StockProductService {
         String code = str(before.get("product_code")).trim();
         if (code.isEmpty()) return; // 没编号无法核对库存，放行（老数据兜底，与原来名字为空时一致）
         String table = "central".equals(system) ? "stockinout_data" : system + "stockedit_data";
-        java.math.BigDecimal net = stockProductMapper.netStockByCode(table, code);
-        if (net != null && net.signum() != 0) {
+        // 2026-12-21：逐批次查（以前按编号合计，一批 +5、一批 -5 合计 0 也能停用，停用后总库存就看不到那两行了）
+        List<Map<String, Object>> left = stockProductMapper.nonZeroBatchesByCode(table, code, null);
+        if (left != null && !left.isEmpty()) {
             throw new BusinessException("该货品「" + decodeHtml(str(before.get("product_name")))
-                    + "」（编号 " + code + "）在 " + system.toUpperCase() + " 还有库存 "
-                    + net.stripTrailingZeros().toPlainString() + "，清完库存后才能停用");
+                    + "」（编号 " + code + "）在 " + system.toUpperCase() + " 还有库存："
+                    + describeBatches(left) + "，清完库存后才能停用");
         }
+    }
+
+    /** 系统 → 台账表（改编号检查要四个系统都看） */
+    private static final String[][] STOCK_TABLES = {
+            {"central", "stockinout_data"}, {"j1", "j1stockedit_data"},
+            {"j2", "j2stockedit_data"}, {"j3", "j3stockedit_data"}};
+
+    /**
+     * 改编号前检查（2026-12-21）：进出货流水是按编号对货品的，改编号不会改旧流水
+     * （改名会级联，编号不会）—— 旧编号下还有库存时改了编号，这批货就留在旧编号下，
+     * 出货下拉带出的新编号查不到库存、出不了货，总库存还多一行旧编号。
+     * 所以：这个货品（名字 + 旧编号）在任一系统还有不为 0 的批次 → 不让改编号。
+     * 只是大小写 / 前后空格不同不算改（数据库比较不分大小写，旧流水照样对得上）。
+     */
+    private void assertNoStockBeforeCodeChange(Map<String, Object> before, Object newCodeRaw) {
+        String oldCode = str(before.get("product_code")).trim();
+        String newCode = str(newCodeRaw).trim();
+        if (oldCode.isEmpty() || oldCode.equalsIgnoreCase(newCode)) return;
+        String name = str(before.get("product_name"));
+        List<String> where = new ArrayList<>();
+        for (String[] t : STOCK_TABLES) {
+            List<Map<String, Object>> left = stockProductMapper.nonZeroBatchesByCode(t[1], oldCode, name);
+            if (left != null && !left.isEmpty()) where.add(t[0].toUpperCase() + " " + describeBatches(left));
+        }
+        if (!where.isEmpty()) {
+            throw new BusinessException("该货品「" + decodeHtml(name) + "」旧编号 " + oldCode + " 下还有库存（"
+                    + String.join("；", where) + "）。改编号不会改旧的进出货记录，这批货会留在旧编号下出不了货。"
+                    + "请先把库存出完再改编号，或另外新增一个货品");
+        }
+    }
+
+    /** 批次列表 → 「规格 RM单价 库存N」文字（最多 5 条，由 SQL 限制） */
+    private String describeBatches(List<Map<String, Object>> rows) {
+        List<String> parts = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            String spec = str(r.get("specification")).trim();
+            Object stock = r.get("stock");
+            String qty = stock instanceof java.math.BigDecimal b ? b.stripTrailingZeros().toPlainString() : str(stock);
+            Object price = r.get("price");
+            String p = price instanceof java.math.BigDecimal b ? b.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() : str(price);
+            parts.add((spec.isEmpty() ? "" : spec + " ") + "RM" + p + " 库存 " + qty);
+        }
+        return String.join("、", parts);
     }
 
     /** 总览用：给每行补「各系统」的单价/冰箱分类只读文本（前端在单价、冰箱分类列直接展示）

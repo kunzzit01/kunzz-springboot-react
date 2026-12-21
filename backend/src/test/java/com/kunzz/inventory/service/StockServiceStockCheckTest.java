@@ -170,6 +170,33 @@ class StockServiceStockCheckTest {
         assertThat(central.get(1).getOutQuantity()).isEqualByComparingTo("200");
     }
 
+    @Test
+    void consumedInbound_changedToSot_isRejected_unusedInbound_isAllowed() {
+        // 2026-12-21：以前只要新旧任一是 SOT 就跳过校验 → 进货改成 SOT 等于把它从库存里拿掉
+        central(1, "RICE", "D 0001", "5.00", "100", null);
+        central(2, "RICE", "D 0001", "5.00", null, "60");
+        assertThatThrownBy(() -> service.updateInout(1, req("RICE", "D 0001", "5.00", "100", null, "SOT"), null, "MJ"))
+                .hasMessageContaining("不能改成盘点")
+                .hasMessageContaining("从 40 变成 -60");
+        assertThat(central.get(1).getTargetSystem()).isEqualTo("central");
+
+        central(3, "RICE", "D 0001", "5.00", "30", null); // 多进了 30（库存 70），把这笔改成 SOT 后还剩 40
+        service.updateInout(3, req("RICE", "D 0001", "5.00", "30", null, "SOT"), null, "MJ");
+        assertThat(central.get(3).getTargetSystem()).isEqualTo("SOT");
+    }
+
+    @Test
+    void sotOutbound_changedToRealOutbound_isChecked() {
+        // SOT 出货本来不算库存，改成正常出货 = 新增一笔出货，要够才行
+        central(1, "RICE", "D 0001", "5.00", "10", null);
+        central(2, "RICE", "D 0001", "5.00", null, "50");
+        central.get(2).setTargetSystem("SOT");
+        assertThatThrownBy(() -> service.updateInout(2, out("RICE", "D 0001", "5.00", "50"), null, "MJ"))
+                .hasMessageContaining("可用库存: 10");
+        service.updateInout(2, out("RICE", "D 0001", "5.00", "10"), null, "MJ");
+        assertThat(central.get(2).getOutQuantity()).isEqualByComparingTo("10");
+    }
+
     // ---------------------------------------------------------------- 编辑（分店）
 
     @Test

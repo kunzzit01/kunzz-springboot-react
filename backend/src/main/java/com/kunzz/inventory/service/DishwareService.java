@@ -371,10 +371,15 @@ public class DishwareService {
 
     @Transactional
     public void deleteTransfer(Integer id) {
-        if (!transferRepo.existsById(id)) {
-            throw new BusinessException(404, "记录不存在");
-        }
-        transferRepo.deleteById(id);
+        DishwareTransferRecord r = transferRepo.findById(id)
+                .orElseThrow(() -> new BusinessException(404, "记录不存在"));
+        // 2026-12-21：转卖是成对的（out + 自动生成的 in，related_record_id 关联；编辑时已两边同步），
+        // 删除以前只删一半，另一半留在调拨记录里。现在把配对记录一起删。
+        DishwareTransferRecord related = "in".equals(r.getRecordType())
+                ? (r.getRelatedRecordId() != null ? transferRepo.findById(r.getRelatedRecordId()).orElse(null) : null)
+                : transferRepo.findByRelatedRecordId(r.getId());
+        if (related != null && !related.getId().equals(r.getId())) transferRepo.delete(related);
+        transferRepo.delete(r);
     }
 
     // ---------- 存放地点 ----------

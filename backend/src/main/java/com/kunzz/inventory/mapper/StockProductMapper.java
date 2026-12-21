@@ -42,6 +42,12 @@ public interface StockProductMapper {
     /** 某货品在某系统台账表里的净库存（停用前校验用；按货品编号匹配，table 只允许 stockinout_data / jXstockedit_data） */
     java.math.BigDecimal netStockByCode(@Param("table") String table, @Param("productCode") String productCode);
 
+    /** 某编号下库存不为 0 的批次（货品+规格+显示价，最多 5 条）；productName 非空时只看这个货品名。
+     *  table 只允许 stockinout_data / jXstockedit_data（2026-12-21，停用 / 改编号前校验用） */
+    java.util.List<Map<String, Object>> nonZeroBatchesByCode(@Param("table") String table,
+                                                             @Param("productCode") String productCode,
+                                                             @Param("productName") String productName);
+
     /** 删除记录 */
     int deleteRow(@Param("id") Integer id);
 }

@@ -654,11 +654,17 @@ public class StockService {
     private void checkStockOnEdit(String system, String oldProduct, Object oldCode, Object oldPrice,
                                   java.math.BigDecimal oldIn, java.math.BigDecimal oldOut, String oldTarget,
                                   StockInoutRequest req) {
-        if ("SOT".equalsIgnoreCase(normCode(oldTarget)) || "SOT".equalsIgnoreCase(normCode(req.targetSystem()))) return;
+        // 盘点（SOT）记录不算中央库存。2026-12-21 之前只要新旧任一是 SOT 就整个跳过校验，
+        // 于是「进货改成 SOT」（这笔进货从库存里消失）、「SOT 改成出货」（多出一笔出货）都不受校验。
+        // 现在把 SOT 那一侧当作「对库存没有影响」（数量按 0）继续校验；两边都是 SOT 才跳过。
+        boolean oldCounts = !"SOT".equalsIgnoreCase(normCode(oldTarget));
+        boolean newCounts = !"SOT".equalsIgnoreCase(normCode(req.targetSystem()));
+        if (!oldCounts && !newCounts) return;
+        if (!oldCounts) { oldIn = java.math.BigDecimal.ZERO; oldOut = java.math.BigDecimal.ZERO; }
         if (req.productName() == null || req.productName().isBlank() || req.price() == null) return;
 
-        java.math.BigDecimal newIn = qty(req.inQuantity());
-        java.math.BigDecimal newOut = qty(req.outQuantity());
+        java.math.BigDecimal newIn = newCounts ? qty(req.inQuantity()) : java.math.BigDecimal.ZERO;
+        java.math.BigDecimal newOut = newCounts ? qty(req.outQuantity()) : java.math.BigDecimal.ZERO;
         String newCode = normCode(req.codeNumber());
 
         // 新批次查询是否包含本记录：同货品 + 同单价 + 同编号（2026-12-21 起编号为空也只算没编号的，不再通吃）
@@ -671,6 +677,11 @@ public class StockService {
         java.math.BigDecimal excl = oldInNewGroup ? before.subtract(oldIn).add(oldOut) : before;
         java.math.BigDecimal after = excl.add(newIn).subtract(newOut);
         if (after.signum() < 0 && after.compareTo(before) < 0) {
+            if (!newCounts) { // 改成盘点：这笔进货从库存里拿掉后批次变负
+                throw new BusinessException("这笔进货已经被出掉了，不能改成盘点（SOT）："
+                        + batchLabel(req.productName(), newCode, req.price()) + " 改完后库存会从 " + num(before)
+                        + " 变成 " + num(after) + "。请先处理对应的出货记录");
+            }
             throw stockShortage(req.productName(), newCode, req.price(), excl.add(newIn).max(java.math.BigDecimal.ZERO), newOut);
         }
 
