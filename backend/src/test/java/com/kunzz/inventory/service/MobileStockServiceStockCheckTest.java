@@ -92,7 +92,10 @@ class MobileStockServiceStockCheckTest {
             return desk.stream()
                     .filter(d -> d.get("product_name").equals(p)
                             && price2((BigDecimal) d.get("price")).compareTo(price2(pr)) == 0
-                            && (c == null || c.isBlank() || c.equals(d.get("code_number"))))
+                            // 编号为空 = 只算没编号的（2026-12-21，与 SQL 一致）
+                            && (c == null || c.isBlank()
+                                    ? d.get("code_number") == null || ((String) d.get("code_number")).isBlank()
+                                    : c.equals(d.get("code_number"))))
                     .map(d -> ((BigDecimal) d.get("in_quantity")).subtract((BigDecimal) d.get("out_quantity")))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         });
@@ -149,6 +152,25 @@ class MobileStockServiceStockCheckTest {
         desk.add(row("ICE LEMON TEA", "DR 0005", "1.13", "2", "0", null));
         assertThatThrownBy(() -> service.create(out("ICE LEMON TEA", "DR 0005", "1.13", "3")))
                 .hasMessageContaining("库存不足");
+    }
+
+    @Test
+    void outboundBlankCode_cannotBorrowCodedStock() {
+        // 2026-12-21：只有 DR 0005 有货，空编号出货以前会借用它 → 总库存空编号那行变负
+        desk.add(row("ICE LEMON TEA", "DR 0005", "1.13", "5", "0", null));
+        assertThatThrownBy(() -> service.create(out("ICE LEMON TEA", null, "1.13", "3")))
+                .hasMessageContaining("库存不足");
+    }
+
+    @Test
+    void negativeQuantity_isRejected() {
+        // 2026-12-21：进 -5 + 出 3 以前能存进去（-5 被库存校验忽略，却进了总库存缓存）
+        desk.add(row("TUNA", "FI 0200", "30.00", "10", "0", null));
+        MobileStockRequest bad = new MobileStockRequest("j1", LocalDate.of(2026, 12, 21), LocalTime.of(10, 0),
+                "TUNA", "FI 0200", "Pack", null, new BigDecimal("-5"), new BigDecimal("3"), "tester",
+                new BigDecimal("30.00"), null, null);
+        assertThatThrownBy(() -> service.create(bad)).hasMessageContaining("不能是负数");
+        assertThat(mobile).isEmpty();
     }
 
     // ---------------------------------------------------------------- 删除

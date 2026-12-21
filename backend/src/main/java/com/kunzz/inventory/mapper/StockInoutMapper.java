@@ -103,7 +103,19 @@ public interface StockInoutMapper {
 
     // ---------- 出库库存校验（事务内，对齐旧系统） ----------
 
-    /** 中央库存可用量（stockinout_data，排除 SOT）；codeNumber 非空时只算该编号（与出货批次下拉一致） */
+    /**
+     * 某批次（货品 + 编号 + 单价，编号为空 = 只看没编号的）里出现过的规格（2026-12-21）。
+     * positiveOnly=true：只要净库存 > 0 的规格（新增出货用）；false：凡有进货的规格（编辑用，本记录可能已把它出完）。
+     * excludeSot=true：中央表排除盘点行。原样返回（可含 null），按净库存从多到少。
+     */
+    java.util.List<String> batchSpecs(@Param("table") String table,
+                                      @Param("productName") String productName,
+                                      @Param("codeNumber") String codeNumber,
+                                      @Param("price") java.math.BigDecimal price,
+                                      @Param("positiveOnly") boolean positiveOnly,
+                                      @Param("excludeSot") boolean excludeSot);
+
+    /** 中央库存可用量（stockinout_data，排除 SOT）；codeNumber 非空时只算该编号，为空时只算没编号的（2026-12-21） */
     java.math.BigDecimal availableStockCentral(@Param("productName") String productName,
                                                @Param("codeNumber") String codeNumber,
                                                @Param("price") java.math.BigDecimal price);

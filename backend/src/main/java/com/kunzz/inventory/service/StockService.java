@@ -222,6 +222,7 @@ public class StockService {
     public StockInout createInout(StockInoutRequest req, String system) {
         // ====== 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝，防前端把 2026 提交成 0015 ======
         TxnDateGuard.requireSane(req.date());
+        requireNonNegativeQty(req);
         // 同时出货防护：先锁货品，再查库存（锁到事务提交后才放）
         stockBatchLock.lock(req.productName());
 
@@ -280,6 +281,8 @@ public class StockService {
             if (req.outQuantity().compareTo(avail) > 0) {
                 throw stockShortage(req.productName(), req.codeNumber(), req.price(), avail, req.outQuantity());
             }
+            // 2026-12-21：出货规格对齐到这批货的在库规格（防总库存拆成 +N / −N 两行）
+            req = resolveOutSpec(system, req, true);
         }
         // ====== 出库库存校验结束 ======
 
@@ -483,7 +486,20 @@ public class StockService {
 
     // ====== 库存校验共用（新增 + 编辑）======
 
-    /** 可用库存：分店本店操作查 jXstockedit_data，其余（中央本店 / 中央出货到分店）查中央表；编号为空时不按编号过滤 */
+    /**
+     * 数量不能是负数（2026-12-21）：库存校验只算 >0 的进/出（负数被当成 0 忽略），
+     * 总库存却是 SUM(in) - SUM(out) 原样相加 —— 进货填 -5 校验放行、总库存少 5（可变负数）；
+     * 出货填 -5 则总库存凭空多 5。新增行前端有拦，编辑行没有，所以后端统一拦。
+     */
+    private static void requireNonNegativeQty(StockInoutRequest req) {
+        if ((req.inQuantity() != null && req.inQuantity().signum() < 0)
+                || (req.outQuantity() != null && req.outQuantity().signum() < 0)) {
+            throw new BusinessException("进货/出货数量不能是负数");
+        }
+    }
+
+    /** 可用库存：分店本店操作查 jXstockedit_data，其余（中央本店 / 中央出货到分店）查中央表；
+     *  编号为空时只算没有编号的库存（2026-12-21 起，与总库存分行口径一致） */
     private java.math.BigDecimal availableStock(String system, String productName, String codeNumber,
                                                 java.math.BigDecimal price) {
         String sys = normalizeSystem(system);
@@ -498,7 +514,71 @@ public class StockService {
         String code = (codeNumber == null || codeNumber.isBlank()) ? "" : "编号 " + codeNumber.trim() + "，";
         return new BusinessException("产品 [" + productName + "] (" + code + "价格 RM" + price.stripTrailingZeros().toPlainString()
                 + ") 库存不足！可用库存: " + avail.stripTrailingZeros().toPlainString()
-                + "，请求出库: " + out.stripTrailingZeros().toPlainString());
+                + "，请求出库: " + out.stripTrailingZeros().toPlainString()
+                + (code.isEmpty() ? "（没填货品编号时只算没有编号的库存，请选择货品编号）" : ""));
+    }
+
+    // ====== 出货规格对齐（2026-12-21）======
+
+    /** 规格比较口径：去空格、不分大小写，null / 空 / none 视为同一个「空规格」 */
+    private static String normSpec(Object s) {
+        String v = s == null ? "" : String.valueOf(s).trim().toLowerCase();
+        return "none".equals(v) ? "" : v;
+    }
+
+    private static StockInoutRequest withSpec(StockInoutRequest r, String spec) {
+        return new StockInoutRequest(r.date(), r.time(), r.productName(), r.receiver(), r.inQuantity(), r.outQuantity(),
+                spec, r.price(), r.codeNumber(), r.remark(), r.targetSystem(), r.type(), r.createdBy(),
+                r.remarkNumber(), r.productRemarkChecked(), r.needGenerateCode(), r.prefix());
+    }
+
+    /** 编辑出货：只有换了批次 / 改了规格 / 原来不是出货时才重新对齐规格（原样保存的老记录不动） */
+    private static boolean outBatchOrSpecChanged(String oldName, Object oldCode, Object oldPrice, Object oldSpec,
+                                                 java.math.BigDecimal oldOut, StockInoutRequest req) {
+        if (req.outQuantity() == null || req.outQuantity().signum() <= 0) return false;
+        return oldOut.signum() <= 0
+                || !normName(oldName).equals(normName(req.productName()))
+                || !normCode(oldCode).equals(normCode(req.codeNumber()))
+                || !samePrice(oldPrice, req.price())
+                || !normSpec(oldSpec).equals(normSpec(req.specification()));
+    }
+
+    /**
+     * 出货规格对齐到这批货（货品 + 编号 + 单价）的规格。总库存按 产品+编号+规格+单价 分行，
+     * 出货规格和进货规格不一样（如货品种类后来改了规格）→ 进货那行一直满、出货那行变负数。
+     *  - 填的规格就是这批货的规格之一 → 不动
+     *  - 这批货只有一种规格 → 自动改成它
+     *  - 有多种规格且都对不上 → 拒绝，列出可选规格
+     *  - 查不到（没库存 / 盘点）→ 不动，库存不足由前面的校验处理
+     * positiveOnly：新增 = 只看还有库存的规格；编辑 = 凡进过货的规格（本记录可能已把它出完）。
+     */
+    private StockInoutRequest resolveOutSpec(String system, StockInoutRequest req, boolean positiveOnly) {
+        if (req.productName() == null || req.productName().isBlank() || req.price() == null) return req;
+        if ("SOT".equalsIgnoreCase(normCode(req.targetSystem()))) return req;
+        String sys = normalizeSystem(system);
+        boolean branch = isBranch(sys);
+        String table = branch ? sys + "stockedit_data" : "stockinout_data";
+        List<String> specs = stockInoutMapper.batchSpecs(table, req.productName(), normCode(req.codeNumber()),
+                req.price(), positiveOnly, !branch);
+        if (specs == null || specs.isEmpty()) return req;
+
+        String want = normSpec(req.specification());
+        java.util.LinkedHashMap<String, String> distinct = new java.util.LinkedHashMap<>(); // 口径 → 原样
+        for (String sp : specs) {
+            if (normSpec(sp).equals(want)) return req;
+            distinct.putIfAbsent(normSpec(sp), sp);
+        }
+        if (distinct.size() == 1) return withSpec(req, distinct.values().iterator().next());
+
+        String options = distinct.values().stream()
+                .map(v -> v == null || v.isBlank() ? "（空）" : v.trim())
+                .collect(java.util.stream.Collectors.joining(" / "));
+        String code = normCode(req.codeNumber());
+        throw new BusinessException("规格对不上：产品 [" + req.productName() + "] ("
+                + (code.isEmpty() ? "" : "编号 " + code + "，") + "价格 RM" + num(req.price())
+                + ") 在库的规格是 " + options + "，你填的是「"
+                + (req.specification() == null || req.specification().isBlank() ? "（空）" : req.specification().trim())
+                + "」。请改成对应的规格再保存");
     }
 
     private static java.math.BigDecimal qty(Object o) {
@@ -581,10 +661,10 @@ public class StockService {
         java.math.BigDecimal newOut = qty(req.outQuantity());
         String newCode = normCode(req.codeNumber());
 
-        // 新批次查询是否包含本记录：同货品 + 同单价，且（新编号为空=不按编号过滤，或编号相同）
+        // 新批次查询是否包含本记录：同货品 + 同单价 + 同编号（2026-12-21 起编号为空也只算没编号的，不再通吃）
         boolean oldInNewGroup = normName(oldProduct).equals(normName(req.productName()))
                 && samePrice(oldPrice, req.price())
-                && (newCode.isEmpty() || newCode.equals(normCode(oldCode)));
+                && newCode.equals(normCode(oldCode));
 
         // ① 新批次
         java.math.BigDecimal before = availableStock(system, req.productName(), newCode, req.price());
@@ -640,6 +720,7 @@ public class StockService {
     public StockInout updateInout(Integer id, StockInoutRequest req, String system, String operator) {
         // ====== 日期兜底校验（2026-10-27）：年份 <2000 直接拒绝，同创建路径 ======
         TxnDateGuard.requireSane(req.date());
+        requireNonNegativeQty(req);
         stockBatchLock.lock(req.productName()); // 新货品；原货品读到记录后再锁（见下）
 
         // ====== 单价校验（对齐旧系统：不能为空且不能小于 0；0 合法） ======
@@ -654,6 +735,10 @@ public class StockService {
             checkStockOnEdit(system, (String) before.get("product_name"), before.get("code_number"), before.get("price"),
                     qty(before.get("in_quantity")), qty(before.get("out_quantity")),
                     before.get("target_system") == null ? null : String.valueOf(before.get("target_system")), req);
+            if (outBatchOrSpecChanged((String) before.get("product_name"), before.get("code_number"), before.get("price"),
+                    before.get("specification"), qty(before.get("out_quantity")), req)) {
+                req = resolveOutSpec(system, req, false);
+            }
 
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("date", req.date());
@@ -691,6 +776,10 @@ public class StockService {
         checkStockOnEdit("central", s.getProductName(), s.getCodeNumber(), s.getPrice(),
                 qty(s.getInQuantity()), qty(s.getOutQuantity()), s.getTargetSystem(), req);
         checkBranchSyncOnEdit(s, req);
+        if (outBatchOrSpecChanged(s.getProductName(), s.getCodeNumber(), s.getPrice(), s.getSpecification(),
+                qty(s.getOutQuantity()), req)) {
+            req = resolveOutSpec("central", req, false);
+        }
 
         // ====== 出货备注校验（对齐 createInout：有在库备注编号时必须填且必须在库） ======
         // 编辑时：保持原备注编号则跳过「在库」校验——该编号可能已被本记录自身消耗（净库存 ≤ 0），

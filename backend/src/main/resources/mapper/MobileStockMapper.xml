@@ -74,9 +74,15 @@
         FROM ${table}
         WHERE product_name = #{productName}
           AND deleted_at IS NULL
-        <if test="codeNumber != null and codeNumber != ''">
-            AND code_number = #{codeNumber}
-        </if>
+        <!-- 编号为空 = 只看没编号的库存（2026-12-21，与电脑端 availableStock / 总库存分行一致） -->
+        <choose>
+            <when test="codeNumber != null and codeNumber != ''">
+                AND code_number = #{codeNumber}
+            </when>
+            <otherwise>
+                AND (code_number IS NULL OR TRIM(code_number) = '')
+            </otherwise>
+        </choose>
         <choose>
             <when test="specification == null or specification == '' or specification == 'none'">
                 AND (specification IS NULL OR specification = '' OR specification = 'none')
@@ -101,9 +107,15 @@
         WHERE (product_name = #{productName}
                OR TRIM(REPLACE(product_name, '&amp;amp;', '&amp;')) = TRIM(REPLACE(#{productName}, '&amp;amp;', '&amp;')))
           AND deleted_at IS NULL
-        <if test="codeNumber != null and codeNumber != ''">
-            AND code_number = #{codeNumber}
-        </if>
+        <!-- 编号为空 = 只看没编号的库存（2026-12-21，与电脑端 availableStock / 总库存分行一致） -->
+        <choose>
+            <when test="codeNumber != null and codeNumber != ''">
+                AND code_number = #{codeNumber}
+            </when>
+            <otherwise>
+                AND (code_number IS NULL OR TRIM(code_number) = '')
+            </otherwise>
+        </choose>
         GROUP BY ROUND(COALESCE(price, 0), 2), specification
         ORDER BY price DESC
     </select>
@@ -118,9 +130,15 @@
                OR TRIM(REPLACE(product_name, '&amp;amp;', '&amp;')) = TRIM(REPLACE(#{productName}, '&amp;amp;', '&amp;')))
           AND ROUND(COALESCE(price, 0), 2) = ROUND(#{price}, 2)
           AND deleted_at IS NULL
-        <if test="codeNumber != null and codeNumber != ''">
-            AND code_number = #{codeNumber}
-        </if>
+        <!-- 编号为空 = 只看没编号的库存（2026-12-21，与电脑端 availableStock / 总库存分行一致） -->
+        <choose>
+            <when test="codeNumber != null and codeNumber != ''">
+                AND code_number = #{codeNumber}
+            </when>
+            <otherwise>
+                AND (code_number IS NULL OR TRIM(code_number) = '')
+            </otherwise>
+        </choose>
     </select>
 
     <!-- 该价格层实际使用的 specification（确保出货写入同一库存桶）：按显示价 ROUND(price,2) 找净库存 > 0 的规格 -->
@@ -131,9 +149,15 @@
                OR TRIM(REPLACE(product_name, '&amp;amp;', '&amp;')) = TRIM(REPLACE(#{productName}, '&amp;amp;', '&amp;')))
           AND ROUND(COALESCE(price, 0), 2) = ROUND(#{price}, 2)
           AND deleted_at IS NULL
-        <if test="codeNumber != null and codeNumber != ''">
-            AND code_number = #{codeNumber}
-        </if>
+        <!-- 编号为空 = 只看没编号的库存（2026-12-21，与电脑端 availableStock / 总库存分行一致） -->
+        <choose>
+            <when test="codeNumber != null and codeNumber != ''">
+                AND code_number = #{codeNumber}
+            </when>
+            <otherwise>
+                AND (code_number IS NULL OR TRIM(code_number) = '')
+            </otherwise>
+        </choose>
         GROUP BY specification
         HAVING (COALESCE(SUM(in_quantity), 0) - COALESCE(SUM(out_quantity), 0)) &gt; 0
         ORDER BY (COALESCE(SUM(in_quantity), 0) - COALESCE(SUM(out_quantity), 0)) DESC

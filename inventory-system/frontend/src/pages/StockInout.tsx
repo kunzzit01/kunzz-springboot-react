@@ -1457,6 +1457,10 @@ export default function StockInout() {
     if (!editDraft) return
     try {
       const outQ = parseFloat(editDraft.outQuantity || '0') || 0
+      // 数量不能是负数（新增行早有此校验，编辑行之前漏了：进 -5 会让总库存变负，出 -5 会凭空多出库存）
+      if (outQ < 0 || (parseFloat(editDraft.inQuantity || '0') || 0) < 0) {
+        showMsg('进货/出货数量不能是负数', 'error'); return
+      }
       // 验证单价：不能为空且不能小于0（对齐旧系统；0 合法，RM0 需要记录）
       const editPriceStr = (editDraft.price ?? '').toString().trim()
       if (editPriceStr === '' || isNaN(parseFloat(editPriceStr)) || parseFloat(editPriceStr) < 0) {

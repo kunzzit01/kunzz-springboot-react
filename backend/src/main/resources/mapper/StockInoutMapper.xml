@@ -48,11 +48,49 @@
         <if test="price != null">
           AND ROUND(price, 2) = ROUND(#{price}, 2)
         </if>
-        <if test="codeNumber != null and codeNumber.trim() != ''">
-          AND TRIM(code_number) = TRIM(#{codeNumber})
-        </if>
+        <!-- 编号为空 = 只算「没有编号」的库存（2026-12-21）：以前空编号不过滤，会借用同价其它编号的库存放行，
+             总库存按 产品+编号+规格+单价 分行 → 空编号那行出成负数、真正那批货还显示满的 -->
+        <choose>
+          <when test="codeNumber != null and codeNumber.trim() != ''">
+            AND TRIM(code_number) = TRIM(#{codeNumber})
+          </when>
+          <otherwise>
+            AND (code_number IS NULL OR TRIM(code_number) = '')
+          </otherwise>
+        </choose>
           AND deleted_at IS NULL
           AND (target_system IS NULL OR target_system != 'SOT')
+    </select>
+
+    <!-- 批次在库规格（2026-12-21）：总库存按 产品+编号+规格+单价 分行，出货规格与进货规格不一致
+         会拆成 +N / −N 两行。出货前用它把规格对齐到这批货的规格（见 StockService.resolveOutSpec） -->
+    <select id="batchSpecs" resultType="java.lang.String">
+        SELECT specification
+        FROM ${table}
+        WHERE REPLACE(product_name, '&amp;amp;', '&amp;') = REPLACE(#{productName}, '&amp;amp;', '&amp;')
+          AND ROUND(price, 2) = ROUND(#{price}, 2)
+        <choose>
+          <when test="codeNumber != null and codeNumber.trim() != ''">
+            AND TRIM(code_number) = TRIM(#{codeNumber})
+          </when>
+          <otherwise>
+            AND (code_number IS NULL OR TRIM(code_number) = '')
+          </otherwise>
+        </choose>
+          AND deleted_at IS NULL
+        <if test="excludeSot">
+          AND (target_system IS NULL OR target_system != 'SOT')
+        </if>
+        GROUP BY specification
+        <choose>
+          <when test="positiveOnly">
+            HAVING COALESCE(SUM(in_quantity), 0) - COALESCE(SUM(out_quantity), 0) &gt; 0
+          </when>
+          <otherwise>
+            HAVING COALESCE(SUM(CASE WHEN in_quantity &gt; 0 THEN in_quantity ELSE 0 END), 0) &gt; 0
+          </otherwise>
+        </choose>
+        ORDER BY COALESCE(SUM(in_quantity), 0) - COALESCE(SUM(out_quantity), 0) DESC
     </select>
 
     <select id="availableStockBranch" resultType="java.math.BigDecimal">
@@ -63,9 +101,15 @@
         <if test="price != null">
           AND ROUND(price, 2) = ROUND(#{price}, 2)
         </if>
-        <if test="codeNumber != null and codeNumber.trim() != ''">
-          AND TRIM(code_number) = TRIM(#{codeNumber})
-        </if>
+        <!-- 编号为空 = 只算「没有编号」的库存（2026-12-21，同 availableStockCentral） -->
+        <choose>
+          <when test="codeNumber != null and codeNumber.trim() != ''">
+            AND TRIM(code_number) = TRIM(#{codeNumber})
+          </when>
+          <otherwise>
+            AND (code_number IS NULL OR TRIM(code_number) = '')
+          </otherwise>
+        </choose>
           AND deleted_at IS NULL
     </select>
 

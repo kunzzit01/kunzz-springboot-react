@@ -200,10 +200,113 @@ class StockServiceStockCheckTest {
     }
 
     @Test
-    void create_blankCode_keepsOldBehaviour() {
+    void create_blankCode_onlyUsesUncodedStock() {
+        // 2026-12-21：没填编号以前按单价通吃 → 总库存「空编号」那行出成 -20，FI 0199 那行还显示 20
         central(1, "SABA WHOLE", "FI 0199", "27.50", "20", null);
-        service.createInout(out("SABA WHOLE", "", "27.50", "20"), null); // 没填编号 → 只按单价，照旧放行
+        assertThatThrownBy(() -> service.createInout(out("SABA WHOLE", "", "27.50", "20"), null))
+                .hasMessageContaining("可用库存: 0")
+                .hasMessageContaining("请选择货品编号");
+        verify(stockInoutRepository, never()).save(any());
+
+        central(2, "SABA WHOLE", null, "27.50", "5", null); // 真有没编号的货 → 照常能出
+        service.createInout(out("SABA WHOLE", "", "27.50", "5"), null);
         verify(stockInoutRepository).save(any());
+    }
+
+    @Test
+    void editBlankCode_cannotBorrowCodedStock() {
+        central(1, "SABA WHOLE", "FI 0199", "27.50", "20", null);
+        central(2, "SABA WHOLE", "FI 0199", "27.50", null, "5");
+        // 把编号清空 → 新批次（空编号）没货
+        assertThatThrownBy(() -> service.updateInout(2, out("SABA WHOLE", "", "27.50", "5"), null, "MJ"))
+                .hasMessageContaining("库存不足");
+    }
+
+    // ---------------------------------------------------------------- 负数数量（2026-12-21）
+
+    @Test
+    void negativeQuantity_isRejected_onCreateAndEdit() {
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        central(2, "SALMON", "FRI 0034", "40.00", null, "10");
+
+        assertThatThrownBy(() -> service.createInout(in("SALMON", "FRI 0034", "40.00", "-5"), null))
+                .hasMessageContaining("不能是负数");
+        // 进货改成 -5：以前库存校验当 0 放行，总库存却少 5
+        assertThatThrownBy(() -> service.updateInout(1, in("SALMON", "FRI 0034", "40.00", "-5"), null, "MJ"))
+                .hasMessageContaining("不能是负数");
+        // 出货改成 -5：以前总库存凭空多 5
+        assertThatThrownBy(() -> service.updateInout(2, out("SALMON", "FRI 0034", "40.00", "-5"), null, "MJ"))
+                .hasMessageContaining("不能是负数");
+        // 分店编辑同样拦
+        j1(10, "SALMON", "FRI 0034", "40.00", "5", "0");
+        assertThatThrownBy(() -> service.updateInout(10, in("SALMON", "FRI 0034", "40.00", "-1"), "j1", "MJ"))
+                .hasMessageContaining("不能是负数");
+        verify(stockInoutRepository, never()).save(any());
+        verify(stockInoutMapper, never()).updateBranch(anyString(), anyInt(), anyMap());
+    }
+
+    // ---------------------------------------------------------------- 出货规格对齐（2026-12-21）
+
+    @Test
+    void createOut_wrongSpec_singleSpecBatch_isAutoCorrected() {
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        when(stockInoutMapper.batchSpecs(eq("stockinout_data"), eq("SALMON"), eq("FRI 0034"), any(), eq(true), eq(true)))
+                .thenReturn(List.of("Kilo"));
+
+        StockInout saved = service.createInout(reqSpec("SALMON", "FRI 0034", "40.00", null, "5", "central", "PKT"), null);
+        assertThat(saved.getSpecification()).isEqualTo("Kilo");
+    }
+
+    @Test
+    void createOut_matchingSpec_isKept_caseAndSpaceInsensitive() {
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        when(stockInoutMapper.batchSpecs(anyString(), anyString(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(List.of("Kilo", "PKT"));
+
+        StockInout saved = service.createInout(reqSpec("SALMON", "FRI 0034", "40.00", null, "5", "central", " pkt "), null);
+        assertThat(saved.getSpecification()).isEqualTo(" pkt ");
+    }
+
+    @Test
+    void createOut_wrongSpec_multiSpecBatch_isRejected() {
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        when(stockInoutMapper.batchSpecs(anyString(), anyString(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(Arrays.asList("Kilo", null, "PKT"));
+
+        assertThatThrownBy(() -> service.createInout(reqSpec("SALMON", "FRI 0034", "40.00", null, "5", "central", "BOX"), null))
+                .hasMessageContaining("规格对不上")
+                .hasMessageContaining("Kilo / （空） / PKT");
+        verify(stockInoutRepository, never()).save(any());
+    }
+
+    @Test
+    void createBranchOut_usesBranchTable_andAutoCorrects() {
+        j1(10, "SALMON", "FRI 0034", "40.00", "5", "0");
+        when(stockInoutMapper.batchSpecs(eq("j1stockedit_data"), eq("SALMON"), eq("FRI 0034"), any(), eq(true), eq(false)))
+                .thenReturn(List.of("Kilo"));
+        service.createInout(reqSpec("SALMON", "FRI 0034", "40.00", null, "2", "j1", "PKT"), "j1");
+        verify(stockInoutMapper).insertBranch(eq("j1stockedit_data"), argThat(m -> "Kilo".equals(m.get("specification"))));
+    }
+
+    @Test
+    void editOut_unchangedBatchAndSpec_doesNotTouchSpec() {
+        // 老记录原样保存（只改数量）不重新对齐规格，避免把历史记录改来改去
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        central(2, "SALMON", "FRI 0034", "40.00", null, "5");
+        central.get(2).setSpecification("Kilo");
+        service.updateInout(2, out("SALMON", "FRI 0034", "40.00", "6"), null, "MJ");
+        verify(stockInoutMapper, never()).batchSpecs(anyString(), anyString(), any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void editOut_changedSpec_isAlignedUsingAllInboundSpecs() {
+        central(1, "SALMON", "FRI 0034", "40.00", "30", null);
+        central(2, "SALMON", "FRI 0034", "40.00", null, "5");
+        central.get(2).setSpecification("Kilo");
+        when(stockInoutMapper.batchSpecs(eq("stockinout_data"), eq("SALMON"), eq("FRI 0034"), any(), eq(false), eq(true)))
+                .thenReturn(List.of("Kilo"));
+        service.updateInout(2, reqSpec("SALMON", "FRI 0034", "40.00", null, "5", "central", "PKT"), null, "MJ");
+        assertThat(central.get(2).getSpecification()).isEqualTo("Kilo");
     }
 
     // ---------------------------------------------------------------- 删除
@@ -417,15 +520,22 @@ class StockServiceStockCheckTest {
     }
 
     private static StockInoutRequest req(String name, String code, String price, String in, String out, String target) {
+        return reqSpec(name, code, price, in, out, target, "Kilo");
+    }
+
+    private static StockInoutRequest reqSpec(String name, String code, String price, String in, String out, String target,
+                                             String spec) {
         return new StockInoutRequest(LocalDate.of(2026, 12, 1), LocalTime.of(18, 49), name, null,
                 in == null ? null : new BigDecimal(in), out == null ? null : new BigDecimal(out),
-                "Kilo", new BigDecimal(price), code, "CENTRAL", target, null, null, null, null, null, null);
+                spec, new BigDecimal(price), code, "CENTRAL", target, null, null, null, null, null, null);
     }
 
     private static boolean matches(String name, String code, BigDecimal price, String qName, String qCode, BigDecimal qPrice) {
         if (!Objects.equals(name, qName)) return false;
         if (qPrice != null && price.setScale(2, RoundingMode.HALF_UP).compareTo(qPrice.setScale(2, RoundingMode.HALF_UP)) != 0) return false;
-        return qCode == null || qCode.isBlank() || Objects.equals(code == null ? null : code.trim(), qCode.trim());
+        // 2026-12-21：编号为空 = 只算没编号的（与 SQL availableStockCentral/Branch 一致）
+        if (qCode == null || qCode.isBlank()) return code == null || code.isBlank();
+        return Objects.equals(code == null ? null : code.trim(), qCode.trim());
     }
 
     private static BigDecimal nz(BigDecimal b) {

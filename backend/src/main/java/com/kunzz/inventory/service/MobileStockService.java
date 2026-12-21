@@ -215,6 +215,8 @@ public class MobileStockService {
         LocalTime time = req.time() != null ? req.time() : LocalTime.now();
         BigDecimal in = nz(req.inQuantity());
         BigDecimal out = nz(req.outQuantity());
+        // 2026-12-21：负数量会被库存校验忽略、却照样进总库存/缓存（进 -5 + 出 3 以前能存进去）
+        if (in.signum() < 0 || out.signum() < 0) throw new BusinessException("进货/出货数量不能是负数");
         if (in.signum() <= 0 && out.signum() <= 0) throw new BusinessException("进货/出货数量至少填写一项");
         String code = blankToNull(req.codeNumber());
         String spec = blankToNull(req.specification());
@@ -280,6 +282,7 @@ public class MobileStockService {
         BigDecimal newIn = req.inQuantity() != null ? req.inQuantity() : bd(old.get("in_quantity"));
         BigDecimal newOut = req.outQuantity() != null ? req.outQuantity() : bd(old.get("out_quantity"));
         String newReceiver = req.receiver() != null ? blankToNull(req.receiver()) : str(old.get("receiver"));
+        if (newIn.signum() < 0 || newOut.signum() < 0) throw new BusinessException("进货/出货数量不能是负数");
         if (newIn.signum() <= 0 && newOut.signum() <= 0) throw new BusinessException("进货/出货数量至少填写一项");
         // 库存校验（2026-12-11）：不再在这里预检该层可用量——那时旧镜像行还在，可用量少算了本记录自己的出货，
         // 会把合法的改单误拦。改为写完后由 guardBatches 对比前后（见下方），不够就整笔回滚。

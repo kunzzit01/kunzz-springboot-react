@@ -4,6 +4,27 @@
 > （原 CHANGELOG_2026-08-24/25/26/27.md 已合并至此，2026-08-28 整理）
 
 ---
+## 🗓️ 2026-12-21
+
+### [2026-12-21-negative-stock-gaps] 堵住剩下的两条倒扣路径：负数数量、空编号/规格口径不一致
+
+- **问题 1：编辑可以填负数**。新增行前端拦负数，编辑行没拦，后端也不拦。库存校验只算 >0 的进/出，
+  总库存却是 `SUM(in) - SUM(out)` 原样相加 → 进货改 -5 校验放行、总库存少 5（可变负）；出货改 -5 凭空多 5。
+  手机新增「进 -5 + 出 3」同样能存进去。
+  **修法**：`StockService.createInout/updateInout`、`MobileStockService.create/update` 统一拒绝负数量；
+  前端进出货页编辑保存也加同样提示。
+- **问题 2：库存校验和总库存分行口径不一致**（总库存按 产品+编号+规格+单价 分行）。
+  - 出货**编号留空**：校验以前把同价所有编号加总放行 → 空编号那行出成负数，真正那批货还显示满的。
+    **修法**：`availableStockCentral/Branch` 与手机 `availableAtPrice/hifoTiers/tiersWithSpec/resolveInboundSpecForPrice`
+    编号为空时只算「没有编号」的库存；库存不足提示里加「请选择货品编号」。`checkStockOnEdit` 同口径。
+  - 出货**规格**和进货规格不一样（如货品种类后来改了规格）→ 总库存拆成 +N / −N 两行。
+    **修法**：新增 `StockInoutMapper.batchSpecs`；出货时规格对上 → 不动；这批货只有一种规格 → 自动改成它；
+    多种规格都对不上 → 拒绝并列出可选规格。编辑只在换批次/改规格/由进货改出货时才对齐（原样保存的老记录不动）。
+- **验证**：本机无 Maven，用 `.m2` 依赖 + javac 编译全部后端源码，跑 `StockServiceStockCheckTest` /
+  `MobileStockServiceStockCheckTest` / `StockBatchLockTest` 共 49 个用例全过（新增 11 个）；
+  用 MyBatis 解析改过的两个 mapper XML 并渲染动态 SQL 核对。前端未跑 tsc（worktree 无 node_modules）。
+- **注意**：已经是负数的历史批次不会自动修正，需按批次人工处理。
+
 ## 🗓️ 2026-12-11
 
 ### [2026-12-11-dishware-edit-qty] 碗碟「编辑碗碟信息」改库存数量后，表格数量不变
